@@ -1,6 +1,6 @@
-# 共通仕様 v0.2（iot-common-spec v0.2.3）：作品01〜04 の通信・データ仕様
+# 共通仕様 v0.2（iot-common-spec v0.2.4）：作品01〜04 の通信・データ仕様
 
-2026-11-20 · @io（v0.2.2・v0.2.3：2026-11-26）
+2026-11-20 · @io（v0.2.2・v0.2.3：2026-11-26、v0.2.4：2026-12-02）
 
 ## 1. 目的・適用範囲・版の方針
 
@@ -13,7 +13,7 @@
 ### 版の方針
 
 - 本書の版（v0.2）と、トピックに含めるメジャー版（`v1`）は別物。v0.2は項目の追加だけなのでトピックは `v1` のまま
-- 実体のリリースは v0.2.x で数える。現在は **v0.2.3**（v0.2.2 で UART の DIAG 種別、BOOT のリセット要因、INTERLOCK のコード、ttl_s の範囲、状態遷移と EVENT の表を、v0.2.3 で単位 `count` と gw-01 の telemetry のチャネルを追加。いずれも項目の追加で、トピックは `v1` のまま。CHANGELOG.md）
+- 実体のリリースは v0.2.x で数える。現在は **v0.2.4**（v0.2.2 で UART の DIAG 種別、BOOT のリセット要因、INTERLOCK のコード、ttl_s の範囲、状態遷移と EVENT の表を、v0.2.3 で単位 `count` と gw-01 の telemetry のチャネルを、v0.2.4 で SYSTEM_MODE_CHANGED の reason の値を追加。いずれも項目の追加で、トピックは `v1` のまま。CHANGELOG.md）
 - 受信側は知らない項目を無視する（前方互換）。必須項目の削除や意味の変更をするときだけトピックを `v2` に上げる
 - 各作品はREADMEに対応する仕様の版を書き、`iot-common-spec` をタグ指定で取り込む
 - 変更は `iot-common-spec` へのPull Requestで行い、影響する作品を説明に書く
@@ -276,12 +276,14 @@ gw-01（作品03）は、計測値の代わりに次の2種類の telemetry を�
 | `MODE_CHANGED` | info | 02 | 自動／手動／省電力の切替 | — |
 | `UPSTREAM_LOST` | warning | 01、02 | 上位（03）との接続断。自律制御で継続中 | `UPSTREAM_RESTORED` |
 | `DEVICE_OFFLINE` | warning | 03 | デバイスの切断を確定 | `DEVICE_ONLINE` |
-| `SYSTEM_MODE_CHANGED` | 遷移先で決める：NORMAL は info、ALERT は warning、EMERGENCY は critical（v0.2.3） | 03 | NORMAL／ALERT／EMERGENCYの切替。`detail` は `{from, to, reason}`（`from`・`to` は NORMAL・ALERT・EMERGENCY。`reason` は文字列で、ルールによる切替は発火したルールの `rule_id`、承認による解除は `"approved_by_request"`（作品04の request）か `"approved_by_gwctl"`）。EMERGENCY の解除は、条件の回復と作品04（request の set_mode NORMAL。第4章）または gwctl の承認で行う（v0.2.3） | — |
+| `SYSTEM_MODE_CHANGED` | 遷移先で決める：NORMAL は info、ALERT は warning、EMERGENCY は critical（v0.2.3） | 03 | NORMAL／ALERT／EMERGENCYの切替。`detail` は `{from, to, reason}`（`from`・`to` は NORMAL・ALERT・EMERGENCY。`reason` は文字列で、ルールによる切替は発火したルールの `rule_id`、承認による解除は `"approved_by_request"`（作品04の request）か `"approved_by_gwctl"`、履歴の書き込みによる切替は `"history_write_failed"`・`"history_write_recovered"`（v0.2.4））。EMERGENCY の解除は、条件の回復と作品04（request の set_mode NORMAL。第4章）または gwctl の承認で行う（v0.2.3） | — |
 | `RULE_FIRED` | info〜critical | 03 | ルール発火。`detail` は `{rule_id, message?}`。重大度はルールの notify の level（info・warning・critical）に従い、notify のないルールは info（v0.2.3） | `RULE_CLEARED`（info） |
 | `COMMAND_FAILED` | warning | 03 | 指令が失敗・タイムアウト | — |
 | `CLOCK_SKEW` | warning | 03、04 | 時刻ずれを検出（第5章） | — |
 | `DATA_DROPPED` | warning | 03、04 | キュー満杯等でデータを破棄（件数を `detail` に） | — |
 | `HOST_RESOURCE_HIGH` | warning／critical | 03 | Raspberry Piの温度・メモリ・ストレージのしきい値超過。`detail` は `{channel, value, threshold}`（自己監視のチャネル名・値・超えたしきい値。しきい値そのものは作品03の設定。v0.2.3） | `HOST_RESOURCE_NORMAL` |
+
+作品03は、履歴の書き込み（DB）に失敗したら自動で ALERT に入る（`reason` は `"history_write_failed"`。すでに ALERT・EMERGENCY なら変えない）。書き込みが回復し、ALERT に入れたルールも無ければ NORMAL に戻す（`reason` は `"history_write_recovered"`。ルールが残っていれば ALERT のまま、ルールの解除で戻る）。キューの満杯では ALERT に入らない（`DATA_DROPPED` で知らせる）（v0.2.4）。
 
 対になる復旧コード（`THRESHOLD_CLEARED`・`SENSOR_RECOVERED`・`INTERLOCK_RELEASED`・`UPSTREAM_RESTORED`・`DEVICE_ONLINE`・`RULE_CLEARED`・`HOST_RESOURCE_NORMAL`）の重大度は `info` とする（v0.2.1で明記）。`HOST_RESOURCE_NORMAL` の `detail` も `HOST_RESOURCE_HIGH` と同じく `{channel, value, threshold}` とする（v0.2.3）。
 
