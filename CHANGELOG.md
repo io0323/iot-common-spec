@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.2.4（2026-12-02）
+
+作品03（gw-01）が履歴の書き込み失敗で自動的に ALERT に入れるよう、SYSTEM_MODE_CHANGED の `reason` に値を足しました
+（[docs/open-questions.md](docs/open-questions.md) #49、作品03 の open-questions #59）。**トピックのメジャー版は `v1` のまま**で、
+Schema・UART・ゴールデンは変えていません。v0.2.3 の電文は v0.2.4 でもすべて通ります。
+
+### 決定（#49：履歴の書き込みによる ALERT）
+
+- SYSTEM_MODE_CHANGED の `reason` に `"history_write_failed"`（履歴の書き込みに失敗して ALERT に入る）と
+  `"history_write_recovered"`（書き込みが回復し、ALERT に入れたルールも無いので NORMAL に戻る）を追加
+- 作品03は、すでに ALERT・EMERGENCY なら変えない。ルールが残っていれば ALERT のまま、ルールの解除で戻る。キューの満杯では ALERT に入らない（DATA_DROPPED）
+- spec.md 第6章、samples の valid に2件（`event__system_mode_changed_history_write_failed`・`..._recovered`）
+
+### 決定（#50：作業中の版番号）
+
+- 作業中のブランチの pyproject の版は `0.2.x.devN`、タグを付けるコミットで正式な番号にする（CLAUDE.md）
+
 ## v0.2.3（2026-11-26）
 
 作品03（gw-01）の品質の件数と自己監視を telemetry で公開できるようにしました（作品03 の変更案
