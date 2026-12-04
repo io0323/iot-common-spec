@@ -1,6 +1,6 @@
-# 共通仕様 v0.2（iot-common-spec v0.2.4）：作品01〜04 の通信・データ仕様
+# 共通仕様 v0.2（iot-common-spec v0.2.5）：作品01〜04 の通信・データ仕様
 
-2026-11-20 · @io（v0.2.2・v0.2.3：2026-11-26、v0.2.4：2026-12-02）
+2026-11-20 · @io（v0.2.2・v0.2.3：2026-11-26、v0.2.4：2026-12-02、v0.2.5：2026-12-04）
 
 ## 1. 目的・適用範囲・版の方針
 
@@ -13,7 +13,7 @@
 ### 版の方針
 
 - 本書の版（v0.2）と、トピックに含めるメジャー版（`v1`）は別物。v0.2は項目の追加だけなのでトピックは `v1` のまま
-- 実体のリリースは v0.2.x で数える。現在は **v0.2.4**（v0.2.2 で UART の DIAG 種別、BOOT のリセット要因、INTERLOCK のコード、ttl_s の範囲、状態遷移と EVENT の表を、v0.2.3 で単位 `count` と gw-01 の telemetry のチャネルを、v0.2.4 で SYSTEM_MODE_CHANGED の reason の値を追加。いずれも項目の追加で、トピックは `v1` のまま。CHANGELOG.md）
+- 実体のリリースは v0.2.x で数える。現在は **v0.2.5**（v0.2.2 で UART の DIAG 種別、BOOT のリセット要因、INTERLOCK のコード、ttl_s の範囲、状態遷移と EVENT の表を、v0.2.3 で単位 `count` と gw-01 の telemetry のチャネルを、v0.2.4 で SYSTEM_MODE_CHANGED の reason の値を、v0.2.5 でリセット要因の割り当ての原則と BOOT の `detail.platform_reason`、mcu-cpp-01 のプロファイルの2チャネルを追加。いずれも項目の追加で、トピックは `v1` のまま。CHANGELOG.md）
 - 受信側は知らない項目を無視する（前方互換）。必須項目の削除や意味の変更をするときだけトピックを `v2` に上げる
 - 各作品はREADMEに対応する仕様の版を書き、`iot-common-spec` をタグ指定で取り込む
 - 変更は `iot-common-spec` へのPull Requestで行い、影響する作品を説明に書く
@@ -268,7 +268,7 @@ gw-01（作品03）は、計測値の代わりに次の2種類の telemetry を�
 
 | コード | 重大度 | 発行元 | 意味 | 対になるコード |
 |---|---|---|---|---|
-| `BOOT` | info | 全て | 起動。`detail.reset_reason` に再起動要因（unknown／power_on／pin／watchdog／software／brownout／low_power。v0.2.2で列挙） | — |
+| `BOOT` | info | 全て | 起動。`detail.reset_reason` に再起動要因（unknown／power_on／pin／watchdog／software／brownout／low_power。v0.2.2で列挙）。`software` は意図した再起動（コマンドによる再起動・OTA など）に限る。ソフトウェアの異常による再起動（パニック・HardFault・ウォッチドッグ）は `watchdog` とする（MQTT で直接送るデバイスにも作品03自身にも当てる。v0.2.5）。MQTT で直接送るデバイスは、`detail.platform_reason`（文字列、空でない、任意）に機器のリセット要因の名前（例：ESP-IDF の `ESP_RST_POWERON`）を入れてよい。値は列挙しない。診断用で、制御には使わない（v0.2.5） | — |
 | `STATE_CHANGED` | info〜critical | 01、02 | デバイス内の状態遷移。重大度は遷移先に従う | — |
 | `THRESHOLD_EXCEEDED` | warning／critical | 01、02、03 | しきい値超過 | `THRESHOLD_CLEARED` |
 | `SENSOR_FAULT` | critical | 01、02 | センサー故障 | `SENSOR_RECOVERED` |
@@ -344,7 +344,7 @@ STATEが破損で失われた場合に備え、作品03は `uptime_ms` が減っ
 
 - **DIAG**（open-questions #37）：作品01は GET_DIAG に DIAG → ACK(done) の順で返す。`rx_frame_errors` はCOBS・長さ・種別・受信あふれで捨てた件数の合計。u16の項目はすべて `0xFFFF` で飽和させ、一周させない。作品03はDIAGをMQTTに変換せず（破棄理由 `not_converted` で数える）、受信時刻と `boot_id` を付けて履歴に残す。STATE待ちの間のDIAGは他の種別と同じく破棄する（`awaiting_state`）。ペイロード長が15バイトでないDIAGは、他の種別と同じ理由（`payload_size`）で破棄する
 - **GET_DIAGのACK**（#37）：GET_DIAG は作品03の内部の操作で、汎用指令との対応はない。作品03はその `cmd_ref` を覚えておき、ACKを `cmd/ack` に変換しない（`not_converted`）
-- **BOOTのリセット要因**（#38）：UARTのEVENT code 1（BOOT）に限り、`from` を reset_reason（下表）、`to` を 0 とする。MQTTのeventでは、BOOTのときに限り `detail` を `{"reset_reason": "<文字列>"}` だけにする（`from_state`・`to_state` は付けない）。`to` が0でないBOOTと、表にないreset_reasonは変換できない値として破棄する
+- **BOOTのリセット要因**（#38）：UARTのEVENT code 1（BOOT）に限り、`from` を reset_reason（下表）、`to` を 0 とする。作品03がUARTのBOOTを変換するときは、`detail` を `{"reset_reason": "<文字列>"}` だけにする（`from_state`・`to_state`・`platform_reason` は付けない。v0.2.5で対象を明記：MQTTで直接送るデバイスのBOOTは第6章のとおり `platform_reason` を足してよい）。`to` が0でないBOOTと、表にないreset_reasonは変換できない値として破棄する
 - **INTERLOCK**（#39）：EVENT code 9 INTERLOCK_ACTIVE（warning）、10 INTERLOCK_RELEASED（info）。`from`・`to` はその時点の状態番号（同じ値）で、MQTTでは他のEVENTと同じく `detail.from_state`・`detail.to_state` に入れる。作品01は、状態によるファンの下限で手動指定の値を引き上げ始めたときに ACTIVE、引き上げをやめたとき（指定の解除・期限切れ・上位断、状態が下がった、下限以上の指定に置き換わった）に RELEASED を送る
 - **applied（v0.2.2で変更）**（#44）：SET_FAN_OVERRIDE のACKを変換するとき、`status` が accepted・done のときだけcmd/ackに `applied: {"level": n}` を付ける。rejected・failed では `applied` を付けない（指令は実行されていないので、受信側が「ファンが0になった」と読まないようにする）。このときACKの `applied:u16` の値は問わない（作品01は何を入れてもよい）。この決め事はUARTの変換（作品03）にだけ適用する。MQTTで直接cmd/ackを送るデバイス（作品02）の電文は対象外で、JSON Schemaも rejected・failed の `applied` を禁止しない
 - **ttl_sとexpired**（#40）：作品01は `expired` を返さない（`reason` の値としては残す）。SET_FAN_OVERRIDE の `ttl_s` は1〜600で、範囲外は rejected（invalid_arg）。`expires_at` を過ぎた指令は、作品03がUARTに送らずに終える。このとき作品03は `mcu-c-01` 名義の `cmd/ack` を作らない（`cmd/ack` の `seq` はUARTのACKから作るため）。結果は要求元への `request/ack`（rejected、reason `expired`）と履歴で伝える。期限の検査は最初の送信の前だけに行い、再送の前には行わない。1回送ったあとは作品01が実行している可能性があり、再送の途中で期限を過ぎても作品01のリース（`ttl_s`）が出力を止めるため（#43、v0.2.2で確定）

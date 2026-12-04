@@ -17,3 +17,5 @@ devices:
       pressure: {kind: constant, value: 1013.2, noise: 0.3}
       lux: {kind: daylight, max: 20000, sunrise_hour: 6, sunset_hour: 18, noise: 150}
       soil: {kind: soil, start: 45.0, decay_per_hour: 0.8, refill_per_pump_s: 0.2, noise: 0.1}
+      temp_aux: {kind: diurnal, mean: 23.5, amplitude: 5.0, peak_hour: 14, noise: 0.2}
+      humidity_aux: {kind: diurnal, mean: 57.0, amplitude: -9.0, peak_hour: 14, noise: 1.0}

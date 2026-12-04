@@ -65,7 +65,7 @@
       ]
     },
     "reset_reason": {
-      "description": "再起動要因（第6章 BOOT の detail.reset_reason、v0.2.2 #38）。UART の BOOT の from・DIAG の reset_reason の 0〜6 に対応",
+      "description": "再起動要因（第6章 BOOT の detail.reset_reason、v0.2.2 #38）。UART の BOOT の from・DIAG の reset_reason の 0〜6 に対応。software は意図した再起動（コマンドによる再起動・OTA など）だけで、ソフトウェアの異常による再起動（パニック・HardFault・ウォッチドッグ）は watchdog（v0.2.5 #51）",
       "enum": [
         "unknown",
         "power_on",

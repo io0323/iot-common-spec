@@ -14,6 +14,8 @@ devices:
       pressure: {kind: constant, value: 1008.0, noise: 0.3}
       lux: {kind: daylight, max: 30000, sunrise_hour: 6, sunset_hour: 18, noise: 150}
       soil: {kind: soil, start: 30.0, decay_per_hour: 1.0, refill_per_pump_s: 0.2, noise: 0.1}
+      temp_aux: {kind: diurnal, mean: 39.5, amplitude: 6.0, peak_hour: 14, noise: 0.2}
+      humidity_aux: {kind: constant, value: 42.0, noise: 1.0}
 faults:
   - {type: sensor_fault, device: mcu-cpp-01, channel: soil, at_s: 300, duration_s: 600}
   - {type: clock_skew, device: mcu-cpp-01, at_s: 1200, duration_s: 120, offset_s: 600}

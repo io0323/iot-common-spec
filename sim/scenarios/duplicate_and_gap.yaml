@@ -14,6 +14,8 @@ devices:
       pressure: {kind: constant, value: 1012.0, noise: 0.2}
       lux: {kind: daylight, max: 15000, sunrise_hour: 6, sunset_hour: 18, noise: 100}
       soil: {kind: soil, start: 50.0, decay_per_hour: 0.5, refill_per_pump_s: 0.2, noise: 0.1}
+      temp_aux: {kind: constant, value: 21.5, noise: 0.1}
+      humidity_aux: {kind: constant, value: 52.0, noise: 0.5}
 faults:
   - {type: seq_gap, device: mcu-cpp-01, kind: telemetry, at_s: 60, count: 3}
   - {type: duplicate, device: mcu-cpp-01, kind: telemetry, at_s: 120, count: 2}

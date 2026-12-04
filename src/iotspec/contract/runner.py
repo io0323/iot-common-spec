@@ -61,6 +61,8 @@ _SIGNALS_CPP = {
     "pressure": {"kind": "constant", "value": 1012.0},
     "lux": {"kind": "constant", "value": 8000.0},
     "soil": {"kind": "soil", "start": 40.0, "decay_per_hour": 1.0, "refill_per_pump_s": 0.2},
+    "temp_aux": {"kind": "constant", "value": 24.5},  # v0.2.5 #53
+    "humidity_aux": {"kind": "constant", "value": 52.0},  # v0.2.5 #53
 }
 
 
