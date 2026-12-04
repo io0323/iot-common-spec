@@ -44,7 +44,7 @@
       },
       "allOf": [
         {
-          "description": "BOOT の detail.reset_reason は再起動要因の列挙（v0.2.2 #38）。省略してよい（v0.2.1 の電文は from_state・to_state を持つ）",
+          "description": "BOOT の detail.reset_reason は再起動要因の列挙（v0.2.2 #38）。省略してよい（v0.2.1 の電文は from_state・to_state を持つ）。detail.platform_reason は機器のリセット要因の名前（文字列、空でない、任意。v0.2.5 #52。MQTT で直接送るデバイスだけが付ける）",
           "if": {
             "required": [
               "code"
@@ -61,6 +61,10 @@
                 "properties": {
                   "reset_reason": {
                     "$ref": "common.schema.json#/$defs/reset_reason"
+                  },
+                  "platform_reason": {
+                    "type": "string",
+                    "minLength": 1
                   }
                 }
               }

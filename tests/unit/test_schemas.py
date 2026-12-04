@@ -56,6 +56,8 @@ EXPECTED: dict[str, tuple[str, str]] = {
     "event__system_mode_changed_without_detail": ("/payload", "required"),
     "event__system_mode_changed_without_from": ("/payload/detail", "required"),
     "event__system_mode_changed_unknown_mode": ("/payload/detail/to", "enum"),
+    "event__boot_platform_reason_not_string": ("/payload/detail/platform_reason", "type"),
+    "event__boot_platform_reason_empty": ("/payload/detail/platform_reason", "minLength"),
     "event__boot_unknown_reset_reason": ("/payload/detail/reset_reason", "enum"),
     "event__boot_reset_reason_is_number": ("/payload/detail/reset_reason", "enum"),
     "state__bad_status": ("/payload/status", "enum"),

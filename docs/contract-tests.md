@@ -13,10 +13,10 @@
 
 ```sh
 # uv のプロジェクトに依存として追加する（Python で書く作品04など）
-uv add "iotspec @ git+https://github.com/io0323/iot-common-spec@v0.2.4"
+uv add "iotspec @ git+https://github.com/io0323/iot-common-spec@v0.2.5"
 
 # コマンドだけを入れる（C・C++ の作品01〜03など）
-uv tool install "iotspec @ git+https://github.com/io0323/iot-common-spec@v0.2.4"
+uv tool install "iotspec @ git+https://github.com/io0323/iot-common-spec@v0.2.5"
 iotspec-contract --help
 ```
 
@@ -175,7 +175,7 @@ jobs:
           iot-common-spec/deploy/mosquitto/gen_passwd.sh
           docker compose -f iot-common-spec/docker-compose.yml up -d mosquitto
       - name: 契約テストキット
-        run: uv tool install "iotspec @ git+https://github.com/io0323/iot-common-spec@v0.2.4"
+        run: uv tool install "iotspec @ git+https://github.com/io0323/iot-common-spec@v0.2.5"
       - name: 対象をビルド
         run: make host            # 作品ごとに読み替える
       - name: 契約テスト

@@ -716,3 +716,26 @@ def test_telemetry_includes_each_channel_at_its_period() -> None:
         step = period_ms / 1000
         expected = [1 + i * step for i in range(int(20 // step))]
         assert seen[channel] == expected, channel
+
+
+# ---------------------------------------------------------------- #53（v0.2.5）
+
+
+def test_mcu_cpp_01_profile_has_sht31_channels() -> None:
+    """#53：同梱の mcu-cpp-01 のプロファイルは7チャネルで、temp_aux・humidity_aux を持つ。"""
+    channels = {c.channel: (c.unit, c.period_ms) for c in PROFILE.channels}
+    assert len(channels) == 7
+    assert channels["temp_aux"] == ("degC", 2000)
+    assert channels["humidity_aux"] == ("pct_rh", 2000)
+
+
+def test_scenario_without_temp_aux_signal_is_rejected() -> None:
+    """#53：mcu_cpp_01 の代役のシナリオは、temp_aux の信号がないと読み込めない。
+
+    作品03・04 への CHANGELOG の注意の根拠になるテスト。
+    """
+    data = _scenario_data()
+    del data["devices"][0]["signals"]["temp_aux"]
+    with pytest.raises(ScenarioError) as info:
+        parse_scenario(data)
+    assert any("temp_aux" in e for e in info.value.errors), info.value.errors

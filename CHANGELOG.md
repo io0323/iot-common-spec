@@ -1,5 +1,50 @@
 # Changelog
 
+## v0.2.5（2026-12-04）
+
+作品02（mcu-cpp-01）の変更案（作品02 `docs/design/03-common-spec-cr-v0.2.5.md`、CR-1〜3）を取り込みました
+（[docs/open-questions.md](docs/open-questions.md) #51〜#53、作品02 の open-questions #7・#150・#142）。
+**トピックのメジャー版は `v1` のまま**です。v0.2.4 の電文は v0.2.5 でもすべて通ります。新しく捨てられるのは、
+`detail.platform_reason` が文字列でない・空の BOOT だけです（いま送る作品はありません）。UART とゴールデンは変えていません。
+
+### 決定（#51：リセット要因の割り当ての原則、CR-1）
+
+- `software` は意図した再起動（コマンドによる再起動・OTA など）だけ。ソフトウェアの異常による再起動（パニック・HardFault・
+  ウォッチドッグ）は `watchdog`。MQTT で直接送るデバイスにも、作品03自身にも同じ原則を当てる
+- 値の一覧（7値）と UART の reset_reason の番号は変えない。spec.md 第6章の BOOT の行と、common.schema.json の reset_reason の description
+
+### 決定（#52：BOOT の platform_reason、CR-2）
+
+- MQTT で直接送る BOOT は `detail.platform_reason`（文字列、空でない、任意）に機器のリセット要因の名前を入れてよい
+  （例：ESP-IDF の `ESP_RST_POWERON`）。値は列挙しない。診断用で、制御には使わない
+- 作品03が UART の BOOT を変換するときは、`detail` を `{"reset_reason": ...}` だけにし、`platform_reason` は付けない
+  （spec.md 第7章の #38 の文を、対象が分かる書き方に直した）
+- event の Schema の BOOT の分岐に `platform_reason`（string、minLength 1。必須ではない）
+
+### 決定（#53：mcu-cpp-01 の2チャネル、CR-3）
+
+- `profiles/mcu-cpp-01.yaml` に `temp_aux`（degC、2000ms）・`humidity_aux`（pct_rh、2000ms）を追加（作品02が P8 で足した SHT31）
+- mcu_cpp_01 の代役を使うシナリオ（normal_day・duplicate_and_gap・sensor_fault）と、キットの自己テストの信号
+  （`src/iotspec/contract/runner.py` の `_SIGNALS_CPP`）に2チャネル分の信号を足した
+- **mcu_cpp_01 の代役を使うシナリオは、2チャネル分の信号がないと読み込めない**（「temp_aux の信号がない」で止まる）
+
+### そのほか
+
+- samples：valid に `event__boot_platform_reason`、invalid に `event__boot_platform_reason_not_string`・`event__boot_platform_reason_empty`
+- テスト：同梱の mcu-cpp-01 のプロファイルが7チャネルであること、temp_aux の信号がないシナリオが拒否されること
+- 契約テストのチェック・代役のコード・UART・ゴールデン（35件）は変更なし
+- README・docs/contract-tests.md の取り込みの例を `@v0.2.5` に
+
+### 各作品への影響
+
+- 作品01：なし
+- 作品02：`ESP_RST_PANIC` を `watchdog` にする1行とそのテスト（#51）。iotspec を v0.2.5 に上げる。`platform_reason` はすでに送っている（#52）
+- 作品03：電文の扱いの変更はない（UART の BOOT の変換は今のまま。`platform_reason` は付けない）。
+  **注意：mcu_cpp_01 の代役を使う自前のシナリオがあれば、v0.2.5 に上げると「temp_aux の信号がない」で読み込めなくなる。
+  `temp_aux`・`humidity_aux` の信号を2行足す**。mcu-cpp-01 のチャネルを設定や画面に書き出していれば2つ足す
+- 作品04：**作品03と同じシナリオの注意**（mcu_cpp_01 の代役を使う自前のシナリオに `temp_aux`・`humidity_aux` の信号を2行足す）。
+  表示に mcu-cpp-01 の2チャネルが増える。BOOT の詳細に `platform_reason` を出してよい（任意）。reset_reason の表示の意味が作品間でそろう
+
 ## v0.2.4（2026-12-02）
 
 作品03（gw-01）が履歴の書き込み失敗で自動的に ALERT に入れるよう、SYSTEM_MODE_CHANGED の `reason` に値を足しました

@@ -1,4 +1,5 @@
 # 作品02（C++ × ESP32）のデバイスプロファイル（共通仕様 v0.2.1 #16・#5）
+# v0.2.5 で temp_aux・humidity_aux（作品02が P8 で足した SHT31）を追加（#53）
 # MQTT に直接つながるので、states と commands（UART の対応）は持たない。
 device_id: mcu-cpp-01
 transport: mqtt
@@ -9,6 +10,8 @@ channels:   # 計測周期（v0.2.1 #26）
   - {channel: pressure, unit: hPa, period_ms: 2000}
   - {channel: lux, unit: lux, period_ms: 1000}
   - {channel: soil, unit: pct, period_ms: 10000}
+  - {channel: temp_aux, unit: degC, period_ms: 2000}       # SHT31（v0.2.5 #53）
+  - {channel: humidity_aux, unit: pct_rh, period_ms: 2000}  # SHT31（v0.2.5 #53）
 
 actuators:
   - {id: fan_main, min: 0, max: 1000}
