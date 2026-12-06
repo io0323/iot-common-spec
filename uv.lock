@@ -146,7 +146,7 @@ wheels = [
 
 [[package]]
 name = "iotspec"
-version = "0.2.6.dev1"
+version = "0.2.6"
 source = { editable = "." }
 dependencies = [
     { name = "aiomqtt" },
