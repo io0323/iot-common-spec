@@ -20,6 +20,7 @@ from typing import Any
 
 from iotspec.clock import Clock, format_ts
 from iotspec.constants import (
+    KIND_EVENT,
     KIND_REQUEST,
     KIND_REQUEST_ACK,
     KIND_STATE,
@@ -38,6 +39,9 @@ from iotspec.schema import validate
 from iotspec.sim.devices import Outgoing
 
 __all__ = ["App01", "RequestState"]
+
+BOOT_RESET_REASON = "power_on"
+"""代役の app-01 が起動時の BOOT に入れる reset_reason（代役の選択。#58）。"""
 
 FW_VERSION = "sim-app-0.2"
 _FINAL = frozenset({"done", "failed", "rejected"})
@@ -113,7 +117,15 @@ class App01:
         return self._state("offline", advance=False)
 
     def start(self) -> None:
+        """起動：state（online）のあとに BOOT を1回（第6章、v0.2.6 #58）。"""
         self.outbox.append(self._state("online", advance=True))
+        boot = self.builder.build(
+            KIND_EVENT,
+            {"code": "BOOT", "severity": "info", "detail": {"reset_reason": BOOT_RESET_REASON}},
+        )
+        self.outbox.append(
+            Outgoing(self.topic(KIND_EVENT), boot.to_dict(), QOS_BY_KIND[KIND_EVENT], False)
+        )
 
     def drain(self) -> list[Outgoing]:
         items, self.outbox = self.outbox, []

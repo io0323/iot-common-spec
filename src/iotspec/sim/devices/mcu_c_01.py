@@ -15,7 +15,10 @@
 - CMD に ACK を返す。直近16件の cmd_ref には前回の ACK を返す（GET_STATUS・GET_DIAG は読み出しなので
   STATE・DIAG も送り直す）。expired は返さない（#40）。GET_DIAG には DIAG → ACK(done)（#37）
 - 上位の HEARTBEAT が10秒途絶えたら手動指定を解除し、UPSTREAM_LOST を送る。
-  HEARTBEAT が戻ったら UPSTREAM_RESTORED（EVENT code 8、#34）を送る
+  HEARTBEAT が戻ったら、断の間の LOST が線の上で失われたかもしれないので、新しいフレームで
+  UPSTREAM_LOST を送り直してから UPSTREAM_RESTORED（EVENT code 8、#34）を送る（v0.2.6 #54）
+- 上位（gw）の HEARTBEAT の uptime_ms が前より減ったら gw の再起動とみなし、
+  cmd_ref の重複排除の記憶を消す（v0.2.6 #57）
 
 ボタンはないので、承認はシナリオの acks_at_s（または press_ack）で与える。
 通信は持たない。送るバイト列は tx に積み、受けたバイト列は feed で渡す。時刻は Clock から取る。
@@ -191,6 +194,8 @@ class McuC01:
         self._seq: dict[int, int] = {}
         self._reader = FrameReader()
         self._acks: OrderedDict[int, tuple[int, int, int, int]] = OrderedDict()
+        self._gw_uptime: int | None = None
+        """直近に受けた上位（gw）の HEARTBEAT の uptime_ms（gw の再起動の検知に使う。#57）。"""
         self._last_sample: datetime | None = None
         self._consumed: set[int] = set()
         self._corrupt_left = 0
@@ -374,8 +379,16 @@ class McuC01:
                 self.stats[f"discarded:{frame.reason}"] += 1
             elif isinstance(frame, Heartbeat):
                 self._last_upstream = self.clock.now()
+                if self._gw_uptime is not None and frame.uptime_ms < self._gw_uptime:
+                    # gw の再起動：cmd_ref は gw の1回の起動の中だけで効く（#57）
+                    self._acks.clear()
+                    self.stats["gw_restart_detected"] += 1
+                self._gw_uptime = frame.uptime_ms
                 if self.upstream_lost:
                     self.upstream_lost = False
+                    # 断の間の LOST は届いていないかもしれない。新しいフレーム
+                    # （次の seq、今の uptime_ms）で送り直してから RESTORED を送る（#54）
+                    self._send_event("UPSTREAM_LOST", "warning", self.state, self.state)
                     self._send_event("UPSTREAM_RESTORED", "info", self.state, self.state)
             elif isinstance(frame, Cmd):
                 self._on_cmd(frame)

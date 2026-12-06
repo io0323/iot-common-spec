@@ -13,10 +13,10 @@
 
 ```sh
 # uv のプロジェクトに依存として追加する（Python で書く作品04など）
-uv add "iotspec @ git+https://github.com/io0323/iot-common-spec@v0.2.5"
+uv add "iotspec @ git+https://github.com/io0323/iot-common-spec@v0.2.6"
 
 # コマンドだけを入れる（C・C++ の作品01〜03など）
-uv tool install "iotspec @ git+https://github.com/io0323/iot-common-spec@v0.2.5"
+uv tool install "iotspec @ git+https://github.com/io0323/iot-common-spec@v0.2.6"
 iotspec-contract --help
 ```
 
@@ -62,7 +62,8 @@ iotspec-contract --role <role> --list      # チェックの一覧
 | `get_diag` | GET_DIAG に DIAG → ACK（done）の順で返る（v0.2.2） |
 | `ttl_s_range` | SET_FAN_OVERRIDE の ttl_s 0・601 は rejected（invalid_arg）、600 は done（v0.2.2） |
 | `duplicate_cmd_ref` | 重複した cmd_ref には前回の ACK を返し、指令を実行し直さない |
-| `upstream_lost_restored` | 上位の HEARTBEAT が10秒途絶えると手動指定を解除して UPSTREAM_LOST、戻ると UPSTREAM_RESTORED（EVENT code 8） |
+| `cmd_ref_after_gw_restart` | 上位（gw）の HEARTBEAT の uptime_ms が減ったら（gw の再起動）、同じ cmd_ref でも新しい指令として実行する（v0.2.6 #57） |
+| `upstream_lost_restored` | 上位の HEARTBEAT が10秒途絶えると手動指定を解除して UPSTREAM_LOST、戻ると新しいフレームで UPSTREAM_LOST を送り直してから UPSTREAM_RESTORED（EVENT code 8）（v0.2.6 #54） |
 | `frame_encoding` | 受けた全フレームが CRC・COBS・長さとも正しく、参照実装と同じバイト列に符号化される |
 | `no_expired` | ACK の reason に expired を使わない（v0.2.2） |
 | `seq_per_type` | UART の seq がフレーム種別ごとの連番 |
@@ -93,7 +94,7 @@ CMD は作品01の復号のテストに使えます）。ゴールデンは `iot
 | `limited_applied` | 連続運転の上限（max_on_s）を超える lease_s の指令の ack に limited: true と applied |
 | `set_param_unknown_op` | set_param には rejected（unknown_op） |
 | `lwt` | 接続が切れると LWT の offline の state（retain）が発行され、seq の判定で破棄されない（`--target-cmd` が必要） |
-| 共通 | `schema`・`seq_and_boot_id`・`publish_rate`（下記） |
+| 共通 | `schema`・`seq_and_boot_id`・`publish_rate`・`boot_after_online`（下記） |
 
 ```sh
 iotspec-contract --role mcu-cpp-01 --target-cmd "./build/host/mcu_cpp_01 --broker localhost:1883"
@@ -108,10 +109,12 @@ iotspec-contract --role mcu-cpp-01 --target-cmd "./build/host/mcu_cpp_01 --broke
 | チェック | 内容 |
 |---|---|
 | `golden_conversion` | UART のゴールデンフレームを順に送ると、期待どおりのエンベロープ（msg_id・ts 以外の全項目）に変換される。DIAG と GET_DIAG の ACK は MQTT に出ない（v0.2.2）。STATE 待ちでは GET_STATUS を送る |
+| `startup_heartbeat_get_status` | 起動後、最初の CMD より前に HEARTBEAT を送り、最初の CMD は GET_STATUS（v0.2.6 #56・#57。`--target-cmd` が必要） |
 | `uart_cmd_limits` | 作品01への CMD は毎秒1件（再送を含む）・未完了4件まで、ACK が2秒来なければ同じ cmd_ref で最大3回再送 |
 | `request_ack` | request に accepted（cmd_id 付き）→ done を返し、同じ request_id の再送には現在の状態を返す |
 | `bridged_offline_state` | UART デバイスが3秒途絶えると、そのデバイス名義の offline の state を bridged_by 付き・retain で発行する |
-| 共通 | `schema`・`seq_and_boot_id`・`publish_rate`（UART 由来の電文の seq は欠番を残すので単調増加で判定） |
+| `uart_recovery_get_status` | offline にした UART デバイスから有効なフレームが戻ると GET_STATUS で STATE を求め、STATE を受けるまでは offline のまま（同じ起動の TELEMETRY は変換する）。STATE で online の state（bridged_by 付き）→ DEVICE_ONLINE（v0.2.6 #56。`bridged_offline_state` のあとに行う） |
+| 共通 | `schema`・`seq_and_boot_id`・`publish_rate`・`boot_after_online`（UART 由来の電文の seq は欠番を残すので単調増加で判定） |
 
 ```sh
 iotspec-contract --role gw-01 --target-cmd "./build/gw01 --uart {uart} --broker localhost:1883"
@@ -129,7 +132,7 @@ iotspec-contract --role gw-01 --target-cmd "./build/gw01 --uart {uart} --broker 
 | `retransmission` | 応答がなければ同じ request_id・同じ内容で5秒ごとに最大3回再送して止まる |
 | `schedule_request_id` | スケジュール実行の request_id が `schedule_request_id(schedule.id, planned_at)` と一致する |
 | `ack_tracking` | request/ack を受けたあとは、その request_id を再送しない |
-| 共通 | `schema`・`seq_and_boot_id`・`publish_rate` |
+| 共通 | `schema`・`seq_and_boot_id`・`publish_rate`・`boot_after_online` |
 
 ```sh
 iotspec-contract --role app-01 --target-cmd "uv run app04 --contract-scenario" --duration-s 30
@@ -142,6 +145,7 @@ iotspec-contract --role app-01 --target-cmd "uv run app04 --contract-scenario" -
 | `schema` | 対象が発行した全電文が JSON Schema に適合し、トピックとエンベロープの device_id が一致する |
 | `seq_and_boot_id` | seq が発信元・boot_id・kind ごとに連番で、boot_id が付いている（offline の state は除く） |
 | `publish_rate` | kind ごとに平均毎秒10件・瞬間毎秒50件以内（最低5秒は観測する） |
+| `boot_after_online` | 起動時に BOOT（detail.reset_reason 付き）を1回、自分の state（online）のあとに発行する（v0.2.6 #58。`--target-cmd` が必要） |
 
 MQTT クライアントの確認待ち（QoS 1 の未確認送信）32件の上限は、ブローカーの外から観測できないため、
 契約テストでは判定しません。各作品の MQTT クライアントの設定（最大 in-flight 数）で守ってください。
@@ -175,7 +179,7 @@ jobs:
           iot-common-spec/deploy/mosquitto/gen_passwd.sh
           docker compose -f iot-common-spec/docker-compose.yml up -d mosquitto
       - name: 契約テストキット
-        run: uv tool install "iotspec @ git+https://github.com/io0323/iot-common-spec@v0.2.5"
+        run: uv tool install "iotspec @ git+https://github.com/io0323/iot-common-spec@v0.2.6"
       - name: 対象をビルド
         run: make host            # 作品ごとに読み替える
       - name: 契約テスト

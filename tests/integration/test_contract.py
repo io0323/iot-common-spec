@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from typing import Any
 
 import pytest
@@ -17,6 +18,7 @@ from iotspec.contract.runner import run_contract, standin_target
 from iotspec.ids import new_ulid
 from iotspec.sim.devices.app_01 import App01
 from iotspec.sim.devices.gw_01_lite import CmdRecord, Gw01Lite
+from iotspec.sim.devices.mcu_c_01 import McuC01
 from iotspec.sim.devices.mcu_cpp_01 import McuCpp01
 from iotspec.sim.mqtt import BrokerAddress
 from iotspec.sim.simulation import Simulation
@@ -141,6 +143,101 @@ async def test_broken_app_makes_random_schedule_request_id(
     print(format_results(list(results.values())))
     assert results["schedule_request_id"].status == "failed"
     assert any("決定的な request_id" in f.message for f in results["schedule_request_id"].failures)
+
+
+async def test_broken_mcu_c_does_not_resend_upstream_lost(broker: BrokerAddress) -> None:
+    """v0.2.6 #54：回復したとき LOST を送り直さない（v0.2.5 までの動き）。"""
+
+    def tweak(sim: Simulation) -> None:
+        mcu: McuC01 = _device(sim, "mcu-c-01")
+        original = mcu._send_event
+        sent: set[str] = set()
+
+        def send_event(code: str, severity: str, from_state: int, to_state: int) -> None:
+            if code == "UPSTREAM_LOST" and code in sent:
+                return
+            sent.add(code)
+            original(code, severity, from_state, to_state)
+
+        mcu._send_event = send_event  # type: ignore[method-assign]
+
+    results = _by_name(
+        await run_contract(
+            "mcu-c-01", broker, standin_target("mcu-c-01", tweak), only=["upstream_lost_restored"]
+        )
+    )
+    print(format_results(list(results.values())))
+    assert results["upstream_lost_restored"].status == "failed"
+    assert any("送り直さず" in f.message for f in results["upstream_lost_restored"].failures)
+
+
+class _NeverForget(OrderedDict[int, tuple[int, int, int, int]]):
+    def clear(self) -> None:
+        return None
+
+
+async def test_broken_mcu_c_keeps_cmd_refs_across_gw_restart(broker: BrokerAddress) -> None:
+    """v0.2.6 #57：gw が再起動しても cmd_ref の記憶を消さない。"""
+
+    def tweak(sim: Simulation) -> None:
+        mcu: McuC01 = _device(sim, "mcu-c-01")
+        mcu._acks = _NeverForget()
+
+    results = _by_name(
+        await run_contract(
+            "mcu-c-01", broker, standin_target("mcu-c-01", tweak), only=["cmd_ref_after_gw_restart"]
+        )
+    )
+    print(format_results(list(results.values())))
+    assert results["cmd_ref_after_gw_restart"].status == "failed"
+    assert any(
+        "前の起動の cmd_ref" in f.message for f in results["cmd_ref_after_gw_restart"].failures
+    )
+
+
+async def test_broken_gw_goes_online_without_state(broker: BrokerAddress) -> None:
+    """v0.2.6 #56：有効なフレームが戻っただけで online に戻す（v0.2.5 までの動き）。"""
+
+    def tweak(sim: Simulation) -> None:
+        gw: Gw01Lite = _device(sim, "gw-01")
+        gw._request_recovery_state = lambda requested: gw._back_online()  # type: ignore[method-assign]
+
+    results = _by_name(
+        await run_contract(
+            "gw-01",
+            broker,
+            standin_target("gw-01", tweak),
+            # ゴールデンで online にしてから、途絶 → 回復
+            only=["golden_conversion", "bridged_offline_state", "uart_recovery_get_status"],
+        )
+    )
+    print(format_results(list(results.values())))
+    assert results["uart_recovery_get_status"].status == "failed"
+    failures = results["uart_recovery_get_status"].failures
+    assert any("STATE を受ける前に online" in f.message for f in failures)
+
+
+async def test_broken_app_publishes_boot_before_online(broker: BrokerAddress) -> None:
+    """v0.2.6 #58：BOOT を state（online）より先に出す。"""
+
+    def tweak(sim: Simulation) -> None:
+        app: App01 = _device(sim, "app-01")
+        original = app.start
+
+        def start() -> None:
+            original()
+            app.outbox.reverse()
+
+        app.start = start  # type: ignore[method-assign]
+
+    results = _by_name(
+        await run_contract(
+            "app-01", broker, standin_target("app-01", tweak), only=["boot_after_online"]
+        )
+    )
+    print(format_results(list(results.values())))
+    assert results["boot_after_online"].status == "failed"
+    assert any("より先に来た" in f.message for f in results["boot_after_online"].failures)
 
 
 async def test_mcu_c_01_contract_needs_no_broker() -> None:

@@ -21,7 +21,7 @@ from collections import Counter, deque
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any, Final
+from typing import Any, Final, get_args
 
 from iotspec.clock import Clock, parse_ts
 from iotspec.constants import (
@@ -52,9 +52,14 @@ from iotspec.schema import validate
 from iotspec.sim.devices import Outgoing
 from iotspec.sim.scenario import Fault
 from iotspec.uart.bridge import NOT_CONVERTED, CommandRejected, UartBridge
-from iotspec.uart.frames import encode_frame
+from iotspec.uart.frames import DiscardReason, encode_frame
 
 __all__ = ["CmdRecord", "Gw01Lite", "RequestRecord"]
+
+_DECODE_ERRORS: Final = frozenset(get_args(DiscardReason))
+"""復号できなかったフレームの破棄理由。これらは UART デバイスが生きている証拠にしない（#56）。"""
+BOOT_RESET_REASON: Final = "power_on"
+"""代役の gw-01 が起動時の BOOT に入れる reset_reason（代役の選択。#58）。"""
 
 DEFAULT_DONE_AFTER_S: Final = 1.0
 FW_VERSION: Final = "sim-gw-0.2"
@@ -162,6 +167,8 @@ class Gw01Lite:
         self._last_cmd_sent: datetime | None = None
         self._last_uart_rx: datetime | None = None
         self._uart_online: bool | None = None
+        self._recovery: CmdRecord | None = None
+        """回線断で offline にした UART デバイスの STATE を求める GET_STATUS（#56）。"""
         self._started = clock.now()
         self._own_telemetry_at: dict[str, datetime] = {}
 
@@ -261,7 +268,12 @@ class Gw01Lite:
         )
 
     def start(self) -> None:
+        """起動：state（online）のあとに BOOT を1回（第6章、v0.2.6 #58）。"""
         self._publish(KIND_STATE, self._state_payload("online"))
+        self._publish(
+            KIND_EVENT,
+            {"code": "BOOT", "severity": "info", "detail": {"reset_reason": BOOT_RESET_REASON}},
+        )
 
     def tick(self) -> None:
         """1秒ごと：request の結果、自分の telemetry、UART の HEARTBEAT・指令、生存確認。"""
@@ -420,18 +432,6 @@ class Gw01Lite:
     def feed_uart(self, data: bytes) -> None:
         """作品01から受けたバイト列を処理する。変換した電文は mcu-c-01 名義で outbox に積む。"""
         assert self.bridge is not None
-        self._last_uart_rx = self.clock.now()
-        if self._uart_online is not True:
-            if self._uart_online is False:
-                self._publish(
-                    KIND_EVENT,
-                    {
-                        "code": "DEVICE_ONLINE",
-                        "severity": "info",
-                        "detail": {"device_id": self.bridge.profile.device_id},
-                    },
-                )
-            self._uart_online = True
         self._uart_rx += data
         while (index := self._uart_rx.find(UART_FRAME_DELIMITER)) >= 0:
             chunk = bytes(self._uart_rx[: index + 1])
@@ -444,8 +444,14 @@ class Gw01Lite:
         result = self.bridge.receive_bytes(chunk)
         if result.discarded is not None:
             self.stats[f"uart_discarded:{result.discarded}"] += 1
-        if result.request_state:
-            self.submit_uart({"op": "get_status"})
+        if result.discarded in _DECODE_ERRORS:
+            return  # 壊れたフレームは生存の証拠にしない
+        self._last_uart_rx = self.clock.now()
+        requested = self.submit_uart({"op": "get_status"}) if result.request_state else None
+        if self._uart_online is None:
+            self._uart_online = True  # 起動直後：online の state は STATE の変換で出る
+        elif self._uart_online is False:
+            self._request_recovery_state(requested)
         if result.diag is not None:
             self.diag_history.append(result.diag)
         if result.internal_ack is not None:
@@ -464,6 +470,43 @@ class Gw01Lite:
             )
             if envelope.kind == KIND_CMD_ACK:
                 self._on_ack(envelope.payload)
+            if (
+                envelope.kind == KIND_STATE
+                and envelope.payload.get("status") == "online"
+                and self._uart_online is False
+            ):
+                self._back_online()
+
+    def _request_recovery_state(self, requested: CmdRecord | None) -> None:
+        """回線断で offline にした UART デバイスから有効なフレームを受けた：STATE を求める（#56）。
+
+        STATE を受けるまでは offline のまま。uptime_ms が減っていなければ同じ起動なので、
+        その間の TELEMETRY・EVENT・ACK は変換して出す（減っていれば bridge が STATE待ちにする）。
+        GET_STATUS が終わった（ACK を受けた、または再送を使い切った）のに STATE が来ていなければ、
+        次の有効なフレームで、もう一度求める。
+        """
+        if requested is not None:
+            self._recovery = requested
+            return
+        pending = self._recovery
+        if pending is not None and pending.ack is None and not pending.timed_out:
+            return
+        self._recovery = self.submit_uart({"op": "get_status"})
+        self.stats["uart_recovery_get_status"] += 1
+
+    def _back_online(self) -> None:
+        """STATE（online）を受けた：online に戻し、DEVICE_ONLINE を出す（#56）。"""
+        assert self.bridge is not None
+        self._uart_online = True
+        self._recovery = None
+        self._publish(
+            KIND_EVENT,
+            {
+                "code": "DEVICE_ONLINE",
+                "severity": "info",
+                "detail": {"device_id": self.bridge.profile.device_id},
+            },
+        )
 
     def _on_ack(self, ack: Mapping[str, Any]) -> None:
         record = self.cmds.get(str(ack["cmd_id"]))

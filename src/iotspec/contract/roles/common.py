@@ -1,4 +1,5 @@
-"""全 role（MQTT につながるもの）に共通のチェック：Schema 適合、seq と boot_id、送信量の上限。
+"""全 role（MQTT につながるもの）に共通のチェック：Schema 適合、seq と boot_id、送信量の上限、
+起動時の BOOT（v0.2.6 #58）。
 
 対象が発行した電文は、エンベロープの device_id で見分ける（契約テストの相手役の電文は含めない）。
 購読した時点で届く retain の電文（以前の実行の残り）は含めない。
@@ -12,6 +13,8 @@ from collections import defaultdict, deque
 
 from iotspec.constants import (
     DEVICE_MCU_C_01,
+    KIND_EVENT,
+    KIND_STATE,
     MQTT_MAX_IN_FLIGHT,
     PUBLISH_RATE_AVG_PER_S,
     PUBLISH_RATE_BURST_PER_S,
@@ -24,6 +27,8 @@ from iotspec.schema import validate
 COMMON_ORDER = 90
 MIN_OBSERVE_S = 5.0
 """送信量を判定するのに最低限観測する時間（--only でほかのチェックを省いたときのため）。"""
+BOOT_WAIT_S = 5.0
+"""起動時の BOOT を待つ時間（--only でほかのチェックを省いたときのため）。"""
 _WINDOW_S = 1.0
 _RATE_TOLERANCE = 1.1
 """受信時刻の揺らぎ（ブローカー経由で届くまでの時間差）を見込んだ許容の倍率。"""
@@ -160,3 +165,58 @@ async def publish_rate(ctx: ContractContext, c: Checker) -> None:
                 actual=f"観測した {len(items)} 件",
             )
     _ = MQTT_MAX_IN_FLIGHT  # 確認待ちの件数は外から観測できない（docs/contract-tests.md）
+
+
+@check(
+    "common",
+    "boot_after_online",
+    "起動時に BOOT（reset_reason 付き）を1回、自分の state（online）のあとに発行する（v0.2.6 #58）",
+    order=COMMON_ORDER,
+    needs_target_control=True,
+)
+async def boot_after_online(ctx: ContractContext, c: Checker) -> None:
+    def own(o: Observed) -> bool:
+        return (
+            not o.retain and o.message is not None and o.message.get("device_id") == ctx.device_id
+        )
+
+    def is_boot(o: Observed) -> bool:
+        payload = (o.message or {}).get("payload", {})
+        return own(o) and o.kind == KIND_EVENT and payload.get("code") == "BOOT"
+
+    await ctx.observer.wait_for(is_boot, BOOT_WAIT_S)
+    messages = [o for o in ctx.observer.messages if own(o)]
+    boots = [o for o in messages if is_boot(o)]
+    c.expect(
+        len(boots) == 1,
+        "起動時の BOOT が1回でない",
+        ref=boots[1].ref() if len(boots) > 1 else None,
+        expected="1回",
+        actual=f"{len(boots)}回",
+    )
+    if not boots:
+        return
+    boot = boots[0]
+    assert boot.message is not None
+    online = next(
+        (
+            i
+            for i, o in enumerate(messages)
+            if o.kind == KIND_STATE
+            and (o.message or {}).get("payload", {}).get("status") == "online"
+        ),
+        None,
+    )
+    c.expect(
+        online is not None and online < messages.index(boot),
+        "BOOT が自分の state（online）より先に来た",
+        ref=boot.ref(),
+        expected="state（online） → BOOT",
+    )
+    reason = boot.message.get("payload", {}).get("detail", {}).get("reset_reason")
+    c.expect(
+        isinstance(reason, str) and bool(reason),
+        "BOOT の detail に reset_reason がない",
+        ref=boot.ref(),
+        actual=reason,
+    )
