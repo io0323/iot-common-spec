@@ -158,6 +158,11 @@ class UartPeer:
     def reset_uptime(self, uptime_ms: int) -> None:
         self._uptime_start = time.monotonic() - uptime_ms / 1000
 
+    def restart(self) -> None:
+        """相手役が再起動したことにする：uptime_ms と種別ごとの seq を 0 から数え直す。"""
+        self._seq.clear()
+        self.reset_uptime(0)
+
     def send(self, frame: Frame) -> None:
         self.link.write(encode_frame(frame))
 

@@ -1,6 +1,6 @@
-# 共通仕様 v0.2（iot-common-spec v0.2.5）：作品01〜04 の通信・データ仕様
+# 共通仕様 v0.2（iot-common-spec v0.2.6）：作品01〜04 の通信・データ仕様
 
-2026-11-20 · @io（v0.2.2・v0.2.3：2026-11-26、v0.2.4：2026-12-02、v0.2.5：2026-12-04）
+2026-11-20 · @io（v0.2.2・v0.2.3：2026-11-26、v0.2.4：2026-12-02、v0.2.5：2026-12-04、v0.2.6：2026-12-06）
 
 ## 1. 目的・適用範囲・版の方針
 
@@ -13,7 +13,7 @@
 ### 版の方針
 
 - 本書の版（v0.2）と、トピックに含めるメジャー版（`v1`）は別物。v0.2は項目の追加だけなのでトピックは `v1` のまま
-- 実体のリリースは v0.2.x で数える。現在は **v0.2.5**（v0.2.2 で UART の DIAG 種別、BOOT のリセット要因、INTERLOCK のコード、ttl_s の範囲、状態遷移と EVENT の表を、v0.2.3 で単位 `count` と gw-01 の telemetry のチャネルを、v0.2.4 で SYSTEM_MODE_CHANGED の reason の値を、v0.2.5 でリセット要因の割り当ての原則と BOOT の `detail.platform_reason`、mcu-cpp-01 のプロファイルの2チャネルを追加。いずれも項目の追加で、トピックは `v1` のまま。CHANGELOG.md）
+- 実体のリリースは v0.2.x で数える。現在は **v0.2.6**（v0.2.2 で UART の DIAG 種別、BOOT のリセット要因、INTERLOCK のコード、ttl_s の範囲、状態遷移と EVENT の表を、v0.2.3 で単位 `count` と gw-01 の telemetry のチャネルを、v0.2.4 で SYSTEM_MODE_CHANGED の reason の値を、v0.2.5 でリセット要因の割り当ての原則と BOOT の `detail.platform_reason`、mcu-cpp-01 のプロファイルの2チャネルを追加。v0.2.6 で結合テストで見つかった UART の空白（断の間の UPSTREAM_LOST、再送切れの reason、UART デバイスを online に戻す条件、作品03の再起動をまたぐ `cmd_ref`）と、起動時の BOOT の順序を明記。いずれも項目の追加か、書かれていなかった動きの明記で、トピックは `v1` のまま。CHANGELOG.md）
 - 受信側は知らない項目を無視する（前方互換）。必須項目の削除や意味の変更をするときだけトピックを `v2` に上げる
 - 各作品はREADMEに対応する仕様の版を書き、`iot-common-spec` をタグ指定で取り込む
 - 変更は `iot-common-spec` へのPull Requestで行い、影響する作品を説明に書く
@@ -150,8 +150,8 @@ gw-01（作品03）は、計測値の代わりに次の2種類の telemetry を�
 | 区間 | 送る側の待ち時間 | 再送 | 受ける側の重複排除 | 最終的な失敗 |
 |---|---|---|---|---|
 | 04 → 03（request） | 最初の応答まで5秒 | 同じ `request_id` で最大3回 | 03は `request_id` を1時間記憶し、重複には現在の状態を返す | 応答がなければ、04が `failed`（`gateway_timeout`）とする |
-| 03 → 02（cmd） | ackまで2秒 | 同じ `cmd_id` で最大3回 | 02は直近64件・10分の `cmd_id` と結果を記憶し、重複には前回のackを返す | 03がTIMED_OUTとし、要求元に `failed` |
-| 03 → 01（UART CMD） | ACKまで2秒 | 同じ `cmd_ref` で最大3回 | 01は直近16件の `cmd_ref` と結果を記憶し、重複には前回のACKを返す | 同上 |
+| 03 → 02（cmd） | ackまで2秒 | 同じ `cmd_id` で最大3回 | 02は直近64件・10分の `cmd_id` と結果を記憶し、重複には前回のackを返す | 03がTIMED_OUTとし、要求元に `failed`（reason `target_offline`。v0.2.6） |
+| 03 → 01（UART CMD） | ACKまで2秒 | 同じ `cmd_ref` で最大3回 | 01は直近16件の `cmd_ref` と結果を記憶し、重複には前回のACKを返す。記憶は03の1回の起動の中だけで効く（v0.2.6） | 同上 |
 
 重複した `cmd_id` に前回のackを返すときは、payloadを前回と同じにし、エンベロープ（`msg_id`・`seq`・`ts`）は新しく作る。前回の電文をそのまま再送すると、受信側の `seq` による重複排除（第5章）で捨てられることがあるため（v0.2.1で明記）。
 
@@ -181,6 +181,8 @@ gw-01（作品03）は、計測値の代わりに次の2種類の telemetry を�
 作品01への「毎秒1件」には再送も含める。ACKが返らない指令の再送は、新しい指令より先に送る（v0.2.1で明記）。
 
 `cmd_ref` は65,536で一周するが、毎秒1件の制限なら一周に18時間以上かかり、16件の記憶と衝突しない。
+
+ただし作品03が再起動すると `cmd_ref` を数え直すため、前の起動の `cmd_ref` と重なりうる。そこで `cmd_ref` の重複の記憶は作品03の1回の起動の中だけで効くものとする。作品01は、作品03からのHEARTBEATの `uptime_ms` が前に受けた値より減ったら作品03の再起動とみなし、`cmd_ref` の記憶を消す。作品03は起動後、最初のCMDより前にHEARTBEATを送る（第7章「変換の決め事（v0.2.6）」、open-questions #57）。
 
 ### 送信量の上限（重複排除の前提）
 
@@ -268,7 +270,7 @@ gw-01（作品03）は、計測値の代わりに次の2種類の telemetry を�
 
 | コード | 重大度 | 発行元 | 意味 | 対になるコード |
 |---|---|---|---|---|
-| `BOOT` | info | 全て | 起動。`detail.reset_reason` に再起動要因（unknown／power_on／pin／watchdog／software／brownout／low_power。v0.2.2で列挙）。`software` は意図した再起動（コマンドによる再起動・OTA など）に限る。ソフトウェアの異常による再起動（パニック・HardFault・ウォッチドッグ）は `watchdog` とする（MQTT で直接送るデバイスにも作品03自身にも当てる。v0.2.5）。MQTT で直接送るデバイスは、`detail.platform_reason`（文字列、空でない、任意）に機器のリセット要因の名前（例：ESP-IDF の `ESP_RST_POWERON`）を入れてよい。値は列挙しない。診断用で、制御には使わない（v0.2.5） | — |
+| `BOOT` | info | 全て | 起動。`detail.reset_reason` に再起動要因（unknown／power_on／pin／watchdog／software／brownout／low_power。v0.2.2で列挙）。`software` は意図した再起動（コマンドによる再起動・OTA など）に限る。ソフトウェアの異常による再起動（パニック・HardFault・ウォッチドッグ）は `watchdog` とする（MQTT で直接送るデバイスにも作品03自身にも当てる。v0.2.5）。MQTT で直接送るデバイスは、`detail.platform_reason`（文字列、空でない、任意）に機器のリセット要因の名前（例：ESP-IDF の `ESP_RST_POWERON`）を入れてよい。値は列挙しない。診断用で、制御には使わない（v0.2.5）。MQTTで直接送るデバイス（作品02・03・04）は、起動ごとに1回、自分の state（online）を発行したあとに送る（v0.2.6。作品01は第7章のとおり STATE の直後） | — |
 | `STATE_CHANGED` | info〜critical | 01、02 | デバイス内の状態遷移。重大度は遷移先に従う | — |
 | `THRESHOLD_EXCEEDED` | warning／critical | 01、02、03 | しきい値超過 | `THRESHOLD_CLEARED` |
 | `SENSOR_FAULT` | critical | 01、02 | センサー故障 | `SENSOR_RECOVERED` |
@@ -312,7 +314,7 @@ gw-01（作品03）は、計測値の代わりに次の2種類の telemetry を�
 | CMD | 0x10 | 03→01 | `cmd_ref:u16, op:u8, ttl_s:u16, args:可変長` | `cmd` |
 | ACK | 0x11 | 01→03 | `cmd_ref:u16, status:u8, reason:u8, limited:u8, applied:u16` | `cmd/ack` |
 
-- HEARTBEATは双方向1秒周期。3秒途絶えたら相手を切断とみなす。作品03はUARTデバイスのHEARTBEATが3秒途絶えたら、そのデバイス名義のofflineのstateを `bridged_by` 付き・retainで発行する（`seq` は進めない。v0.2.1で明記）。作品01は10秒途絶えたら手動指定を解除し `UPSTREAM_LOST` を送る
+- HEARTBEATは双方向1秒周期。3秒途絶えたら相手を切断とみなす。作品03はUARTデバイスのHEARTBEATが3秒途絶えたら、そのデバイス名義のofflineのstateを `bridged_by` 付き・retainで発行する（`seq` は進めない。v0.2.1で明記）。作品01は10秒途絶えたら手動指定を解除し `UPSTREAM_LOST` を送る。回線が戻ったときの扱い（LOST の送り直し、online に戻す条件、作品03の再起動の検知）は「変換の決め事（v0.2.6）」
 - `cmd_ref` は作品03が採番する16ビットの参照番号。作品03は `cmd_ref` ⇔ `cmd_id`（ULID）の対応表を持ち、再送では同じ `cmd_ref` を使う
 - `ttl_s` はリース秒数。絶対時刻を持たない作品01は受信時点から数える。SET_FAN_OVERRIDE の `ttl_s` は1〜600で、範囲外は rejected（invalid_arg）（v0.2.2）
 - `op`：0x01 SET_FAN_OVERRIDE、0x02 CLEAR_OVERRIDE、0x03 SET_THRESHOLD、0x10 GET_STATUS、0x11 GET_DIAG。汎用指令との対応は作品03の `devices.yaml` で定義する。GET_DIAG は作品03の内部の操作で、汎用指令との対応はない（v0.2.2）
@@ -349,6 +351,19 @@ STATEが破損で失われた場合に備え、作品03は `uptime_ms` が減っ
 - **applied（v0.2.2で変更）**（#44）：SET_FAN_OVERRIDE のACKを変換するとき、`status` が accepted・done のときだけcmd/ackに `applied: {"level": n}` を付ける。rejected・failed では `applied` を付けない（指令は実行されていないので、受信側が「ファンが0になった」と読まないようにする）。このときACKの `applied:u16` の値は問わない（作品01は何を入れてもよい）。この決め事はUARTの変換（作品03）にだけ適用する。MQTTで直接cmd/ackを送るデバイス（作品02）の電文は対象外で、JSON Schemaも rejected・failed の `applied` を禁止しない
 - **ttl_sとexpired**（#40）：作品01は `expired` を返さない（`reason` の値としては残す）。SET_FAN_OVERRIDE の `ttl_s` は1〜600で、範囲外は rejected（invalid_arg）。`expires_at` を過ぎた指令は、作品03がUARTに送らずに終える。このとき作品03は `mcu-c-01` 名義の `cmd/ack` を作らない（`cmd/ack` の `seq` はUARTのACKから作るため）。結果は要求元への `request/ack`（rejected、reason `expired`）と履歴で伝える。期限の検査は最初の送信の前だけに行い、再送の前には行わない。1回送ったあとは作品01が実行している可能性があり、再送の途中で期限を過ぎても作品01のリース（`ttl_s`）が出力を止めるため（#43、v0.2.2で確定）
 
+### 変換の決め事（v0.2.6）
+
+結合テスト（`iot-system-integration`）で見つかった空白を埋める（open-questions #54〜#58）。HEARTBEAT を含め、フレームの形式は変えない。
+
+- **断の間のUPSTREAM_LOST**（#54）：断の間に作品01が送った `UPSTREAM_LOST` は線の上で失われる。作品01は、上位のHEARTBEATが戻ったら `UPSTREAM_LOST` を送り直してから `UPSTREAM_RESTORED` を送る（LOST → RESTORED の順）。送り直すLOSTは新しいフレーム（EVENTの次の `seq`、その時点の `uptime_ms`）で作る。前のフレームをそのまま送ると、`uptime_ms` の減少を作品03が再起動と誤解するため。`from`・`to` はその時点の状態。手動指定の解除は安全に関わる記録なので、断の間に失われても上位に届くようにする。受信側（作品03・04）は、RESTORED より前に続いたLOSTを1回の断として扱う
+- **再送切れのreason**（#55）：作品03が作品01・02への指令の再送を使い切った（TIMED_OUT）ときは、要求元への `request/ack` を `failed`、reason `target_offline` とする（第4章の表）
+- **UARTデバイスをonlineに戻す条件**（#56）：作品03は、HEARTBEATの途絶でofflineにしたUARTデバイスから有効なフレーム（COBS・CRC・長さが正しいもの）を再び受けたら、GET_STATUS でSTATEを求める。受けたSTATEでonlineのstate（`bridged_by` 付き・retain）を発行し、そのあと `DEVICE_ONLINE` を出す。STATEを受けるまではofflineのまま。断の間に作品01が再起動していれば `boot_id` が変わっているので、STATEで確かめずにonlineにしない
+  - STATEを待つ間：`uptime_ms` が減っていなければ（同じ起動）、TELEMETRY・EVENT・ACKは普段どおり変換する（stateはofflineのまま）。減っていれば再起動の検知として、上の「STATE待ち」のとおり破棄する
+  - GET_STATUS は普段の指令と同じく、ACKまで2秒・同じ `cmd_ref` で最大3回再送する。STATEが返らないまま使い切ったらofflineのままにし、次の有効なフレームで再び求める（STATEが返れば、最長8秒でonlineに戻る）
+  - 作品03の起動直後も、作品01から最初のフレームを受けたら（STATEでなければ）GET_STATUS でSTATEを求める（「STATE待ち」）
+- **作品03の再起動をまたぐcmd_ref**（#57）：`cmd_ref` の重複の記憶は作品03の1回の起動の中だけで効く。作品01は、作品03からのHEARTBEATの `uptime_ms` が前に受けた値より減ったら作品03の再起動とみなし、`cmd_ref` の記憶を消す（以後は同じ `cmd_ref` も新しい指令として実行する）。作品03は起動後、最初のCMD（起動直後の GET_STATUS を含む）より前にHEARTBEATを送る。HEARTBEATはすでに双方向で `uptime_ms:u32` を持つので、形式は変えない
+- **起動時のBOOT**（#58）：MQTTで直接送るデバイス（作品02・03・04）は、起動ごとに1回、自分の state（online）のあとに BOOT を送る（第6章）。契約テストは全roleでこれを確かめる
+
 ### 状態遷移とEVENT（v0.2.2）
 
 1回の状態遷移につき、作品01が送るEVENTは1件（open-questions #41）。`from`・`to` には遷移の前後の状態番号を入れる。状態番号はプロファイル（0 INIT、1 NORMAL、2 WARNING、3 CRITICAL、4 SENSOR_FAULT）。
@@ -362,7 +377,7 @@ STATEが破損で失われた場合に備え、作品03は `uptime_ms` が減っ
 | SENSOR_FAULT → 他の状態（承認後） | 6 SENSOR_RECOVERED | info |
 | INIT → NORMAL・WARNING・CRITICAL | 2 STATE_CHANGED | 遷移先に従う（NORMAL は info、WARNING は warning、CRITICAL は critical） |
 | 起動（INIT を抜けるとき、STATE の直後） | 1 BOOT | info（from は reset_reason、to は 0） |
-| 上位断・復帰 | 7 UPSTREAM_LOST／8 UPSTREAM_RESTORED | warning／info（from・to は現在の状態） |
+| 上位断・復帰 | 7 UPSTREAM_LOST／8 UPSTREAM_RESTORED | warning／info（from・to は現在の状態。復帰時は LOST を新しいフレームで送り直してから RESTORED。v0.2.6） |
 | 下限による手動指定の引き上げの開始・終了 | 9 INTERLOCK_ACTIVE／10 INTERLOCK_RELEASED | warning／info（from・to は現在の状態） |
 
 BOOT・UPSTREAM・INTERLOCK は状態遷移ではないので、上の「1件」に数えない。状態遷移と同時に下限での引き上げが始まる・終わるときは、遷移のEVENTの後にINTERLOCKを送る（from・to は遷移後の状態）。SET_FAN_OVERRIDE を受けた時点で下限に引き上げたときは、ACKの後にINTERLOCK_ACTIVEを送る（ACKは指令への応答なので先に返す）。INTERLOCK_RELEASED は、下限による引き上げが終わったとき（指定の解除・期限切れ・上位断、状態が下がった、下限以上の指定に置き換わった）のすべてで送る（open-questions #42、v0.2.2で確定）。
@@ -416,9 +431,9 @@ v0.2.1（文書修正）：規範部分（Schema・トピック・フレーム�
 
 | 作品 | 相手役 | 確認すること |
 |---|---|---|
-| 01 | `gw-01` 簡易版がUARTの上位としてHEARTBEAT・CMDを送る。仮想シリアルで作品01のホスト版に、またはRenodeの仮想UARTをホストの端末につないで接続する（Renode側の接続方法は着手時に確認） | ゴールデンフレームの一致、ACK、重複 `cmd_ref` への前回ACK、上位断での手動解除 |
+| 01 | `gw-01` 簡易版がUARTの上位としてHEARTBEAT・CMDを送る。仮想シリアルで作品01のホスト版に、またはRenodeの仮想UARTをホストの端末につないで接続する（Renode側の接続方法は着手時に確認） | ゴールデンフレームの一致、ACK、重複 `cmd_ref` への前回ACK、上位断での手動解除と復帰時の LOST → RESTORED、作品03の再起動後の `cmd_ref`（v0.2.6） |
 | 02 | `gw-01` 簡易版がMQTTでcmdを送る | Schema適合、ack、リースの期限切れ、重複 `cmd_id`、`limited` |
-| 03 | `mcu-c-01`、`mcu-cpp-01`、`app-01` | UART⇔MQTTの変換、再送と重複排除、調停、`request/ack` |
+| 03 | `mcu-c-01`、`mcu-cpp-01`、`app-01` | UART⇔MQTTの変換、再送と重複排除、調停、`request/ack`、起動時の HEARTBEAT → GET_STATUS、UARTデバイスの online への戻し方（v0.2.6） |
 | 04 | `mcu-c-01`・`mcu-cpp-01`（データ）、`gw-01` 簡易版（`request/ack`） | 取り込み、品質の扱い、要求の再送、決定的な `request_id` |
 
 各作品はCIで、上の相手役を `docker compose` で立ち上げて自分の契約テストを実行する。
@@ -437,6 +452,7 @@ v0.2.1（文書修正）：規範部分（Schema・トピック・フレーム�
 - `samples/invalid/` の電文は、受信側が必ず破棄することを確かめる
 - UARTは `uart/golden/` で作品01の符号化と作品03の復号を照合する
 - `iot-common-spec` 自体のCIで、サンプルがすべてSchemaに合うことと、シミュレータの送る電文がSchemaに合うことを確かめる
+- MQTTにつながる全roleで、起動時に BOOT が1回、自分の state（online）のあとに来ることを確かめる（v0.2.6）
 
 ## 9. v0.1からの変更点と各作品への影響
 

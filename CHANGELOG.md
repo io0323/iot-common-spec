@@ -1,5 +1,69 @@
 # Changelog
 
+## v0.2.6（2026-12-06）
+
+結合テスト（`io0323/iot-system-integration`）で見つかった UART の仕様の空白を埋めました（CR-1〜5。
+[docs/open-questions.md](docs/open-questions.md) #54〜#58、結合テストの open-questions #2・#3・#5・#6、findings F1）。
+**トピックのメジャー版は `v1` のまま**で、Schema・UART のフレームの形式・ゴールデン（35件）は変えていません。
+v0.2.5 の電文とフレームは v0.2.6 でもすべて通ります。変わるのは、回線断・再起動のまわりの**動き**と、それを確かめる契約テストです。
+
+### 決定（#54：断の間の UPSTREAM_LOST、CR-1）
+
+- 作品01は、上位の HEARTBEAT が戻ったら UPSTREAM_LOST を送り直してから UPSTREAM_RESTORED を送る（LOST → RESTORED の順）
+- 送り直す LOST は**新しいフレーム**（EVENT の次の seq、その時点の uptime_ms）。前のフレームをそのまま送らない（uptime_ms の減少が作品03に再起動と誤解される）
+- 受信側は、RESTORED より前に続いた LOST を1回の断として扱う
+- spec.md 第7章「変換の決め事（v0.2.6）」・状態遷移と EVENT の表
+
+### 決定（#55：再送切れの failed の reason、CR-2）
+
+- 作品03が指令の再送を使い切った（TIMED_OUT）ときは、要求元に `failed`、reason `target_offline`（spec.md 第4章の表）
+- 作品03 v0.9.3 の現行値（`RequestHandler.cpp`）をそのまま採った。request_ack の Schema の enum にある値で、Schema は変えていない
+
+### 決定（#56：UART デバイスを online に戻す条件、CR-3）
+
+- 作品03は、HEARTBEAT の途絶で offline にした UART デバイスから有効なフレームを再び受けたら、GET_STATUS で STATE を求める。
+  受けた STATE で online の state（bridged_by 付き）を発行し、そのあと DEVICE_ONLINE を出す。**STATE を受けるまでは offline のまま**
+- STATE を待つ間：uptime_ms が減っていなければ（同じ起動）TELEMETRY・EVENT・ACK は普段どおり変換する。減っていれば STATE待ち（破棄）
+- GET_STATUS は普段の指令と同じく2秒・最大3回の再送。使い切ったら offline のまま、次の有効なフレームで再び求める（STATE が返れば最長8秒で online）
+- 作品03の起動直後も、作品01から最初のフレームを受けたら GET_STATUS で STATE を求める
+- spec.md 第7章
+
+### 決定（#57：作品03の再起動をまたぐ cmd_ref、CR-4）
+
+- cmd_ref の重複の記憶は作品03の1回の起動の中だけで効く。作品01は、作品03からの HEARTBEAT の uptime_ms が前より減ったら記憶を消す
+- 作品03は起動後、最初の CMD（起動直後の GET_STATUS を含む）より前に HEARTBEAT を送る
+- **HEARTBEAT の形式は変えない**（すでに双方向で `uptime_ms:u32` を持つ）。spec.md 第4章・第7章
+
+### 決定（#58：契約テストの BOOT とキットの検査、CR-5）
+
+- MQTT で直接送るデバイス（作品02・03・04）は、起動ごとに1回、自分の state（online）のあとに BOOT を送る（spec.md 第6章に明記）
+- 契約テストに次のチェックを足した（[docs/contract-tests.md](docs/contract-tests.md)）
+  - 共通（MQTT の全 role）：`boot_after_online`（BOOT が1回、state（online）のあと、reset_reason 付き。`--target-cmd` が必要）
+  - mcu-c-01：`upstream_lost_restored` に「戻ったら LOST を新しいフレームで送り直してから RESTORED」を足した。`cmd_ref_after_gw_restart` を追加
+  - gw-01：`startup_heartbeat_get_status`（最初の CMD より前に HEARTBEAT、最初の CMD は GET_STATUS。`--target-cmd` が必要）、
+    `uart_recovery_get_status`（回復後の GET_STATUS、STATE までは offline、STATE で online → DEVICE_ONLINE）を追加
+- 代役（シミュレータ）を同じ動きにした：mcu_c_01（#54・#57）、gw_01_lite（#56。起動時の BOOT も）、app_01（起動時の BOOT）
+
+### そのほか
+
+- 代役の gw_01_lite は、壊れたフレーム（CRC・COBS・長さ・種別）を生存の証拠にしない（offline から戻す・生存時刻の更新に使わない）
+- 自己テスト：新しいチェックごとに、壊した代役（LOST を送り直さない、gw の再起動で cmd_ref を忘れない、STATE なしで online に戻す、
+  BOOT を state より先に出す）で不合格になることを確かめる
+- README・docs/contract-tests.md の取り込みの例を `@v0.2.6` に
+
+### 各作品への影響
+
+- 作品01：**CR-1**：上位の HEARTBEAT が戻ったら UPSTREAM_LOST を新しいフレームで送り直してから UPSTREAM_RESTORED。
+  **CR-4**：作品03からの HEARTBEAT の uptime_ms が減ったら cmd_ref の記憶を消す。契約テストの `upstream_lost_restored`（強化）と
+  `cmd_ref_after_gw_restart`（新規）で確かめる
+- 作品02：なし（キットの `boot_after_online` が新しく掛かる。起動時に state（online）→ BOOT の順で送っていればそのまま通る）
+- 作品03：**CR-3**：offline にした UART デバイスは、有効なフレームで GET_STATUS → STATE で online → DEVICE_ONLINE（今は次の定期の
+  STATE まで待つ）。待つ間の変換は uptime_ms 次第。CR-2（`target_offline`）と CR-4（起動時に HEARTBEAT を先に送る、最初のフレームで
+  GET_STATUS）は v0.9.3 がすでに満たしているので変更なし。キットの `startup_heartbeat_get_status`・`uart_recovery_get_status`・
+  `boot_after_online`（自分の BOOT。findings F1）で確かめる
+- 作品04：電文の扱いの変更はない。断のあとに UPSTREAM_LOST が2件（断の間と回復時）届くことがあるが、RESTORED より前に続いた LOST は
+  1回の断として扱えばよい。キットの `boot_after_online` が app-01 にも掛かるので、起動時に state（online）のあとに BOOT を1回送る
+
 ## v0.2.5（2026-12-04）
 
 作品02（mcu-cpp-01）の変更案（作品02 `docs/design/03-common-spec-cr-v0.2.5.md`、CR-1〜3）を取り込みました

@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 
 from iotspec.clock import SystemClock
@@ -36,6 +37,8 @@ ROLE = "mcu-c-01"
 STATE_WAIT_S = 10.0
 LOST_MARGIN_S = 4.0
 RESTORED_WAIT_S = 4.0
+GW_RESTART_SETTLE_S = 0.3
+"""相手役（gw）の再起動後の HEARTBEAT を対象が処理するまで、CMD を送らずに待つ時間。"""
 CODE_BOOT = EVENT_CODE.to_uart("BOOT")
 CODE_LOST = EVENT_CODE.to_uart("UPSTREAM_LOST")
 CODE_RESTORED = EVENT_CODE.to_uart("UPSTREAM_RESTORED")
@@ -289,8 +292,54 @@ async def duplicate_cmd_ref(ctx: ContractContext, c: Checker) -> None:
 
 @check(
     ROLE,
+    "cmd_ref_after_gw_restart",
+    "gw の HEARTBEAT の uptime_ms が減ったら（gw の再起動）、同じ cmd_ref でも新しい指令として"
+    "実行する（v0.2.6 #57）",
+    order=25,
+)
+async def cmd_ref_after_gw_restart(ctx: ContractContext, c: Checker) -> None:
+    peer = await ready(ctx)
+    first, since = await send_cmd(peer, UART_OP_SET_FAN_OVERRIDE, 60, (400,))
+    if not c.expect(
+        await wait_ack(peer, first.cmd_ref, since) is not None,
+        "ACK が返らない",
+        ref=f"cmd_ref={first.cmd_ref}",
+    ):
+        return
+    # gw の再起動：uptime_ms と seq が 0 からになり、最初の CMD より前に HEARTBEAT を送る
+    await peer.stop_heartbeat()
+    peer.restart()
+    peer.start_heartbeat()
+    await asyncio.sleep(GW_RESTART_SETTLE_S)
+    _, since2 = await send_cmd(peer, UART_OP_SET_FAN_OVERRIDE, 60, (700,), ref=first.cmd_ref)
+    ack = await wait_ack(peer, first.cmd_ref, since2)
+    if c.expect(
+        ack is not None, "gw の再起動後の指令に ACK が返らない", ref=f"cmd_ref={first.cmd_ref}"
+    ):
+        assert ack is not None
+        c.expect(
+            (ack.status, ack.applied) == (DONE, 700),
+            "gw の再起動後も前の起動の cmd_ref として扱った（前回の ACK を返した）",
+            ref=f"cmd_ref={first.cmd_ref}",
+            expected=f"status={DONE} applied=700",
+            actual=f"status={ack.status} applied={ack.applied}",
+        )
+    fan = await fan_after(peer, since2 + UART_HEARTBEAT_PERIOD_S)
+    c.expect(
+        fan == 700,
+        "gw の再起動後の指令を実行しない（fan_pm が新しい指令の値にならない）",
+        ref=f"cmd_ref={first.cmd_ref}",
+        expected=700,
+        actual=fan,
+    )
+    await send_cmd(peer, UART_OP_CLEAR_OVERRIDE)
+
+
+@check(
+    ROLE,
     "upstream_lost_restored",
-    "上位の HEARTBEAT が10秒途絶えると手動指定を解除して UPSTREAM_LOST、戻ると UPSTREAM_RESTORED",
+    "上位の HEARTBEAT が10秒途絶えると手動指定を解除して UPSTREAM_LOST、戻ると新しいフレームで"
+    "UPSTREAM_LOST を送り直してから UPSTREAM_RESTORED（v0.2.6 #54）",
     order=30,
 )
 async def upstream(ctx: ContractContext, c: Checker) -> None:
@@ -321,11 +370,32 @@ async def upstream(ctx: ContractContext, c: Checker) -> None:
     restored = await peer.wait_frame(
         lambda f: isinstance(f, Event) and f.code == CODE_RESTORED, RESTORED_WAIT_S, since=resumed
     )
-    c.expect(
+    if not c.expect(
         restored is not None,
         "HEARTBEAT が戻っても UPSTREAM_RESTORED（EVENT code 8）が来ない",
         expected=f"{RESTORED_WAIT_S:g}秒以内",
-    )
+    ):
+        return
+    # 断の間の LOST は届いていないかもしれないので、戻ったら LOST → RESTORED の順で送る（#54）
+    events = [f for f in peer.frames(Event, since=resumed) if f.code in (CODE_LOST, CODE_RESTORED)]
+    codes = [f.code for f in events]
+    resent = codes.index(CODE_RESTORED) > 0 and codes[codes.index(CODE_RESTORED) - 1] == CODE_LOST
+    if not c.expect(
+        resent,
+        "回復したあと UPSTREAM_LOST を送り直さずに UPSTREAM_RESTORED を送った",
+        expected=f"code {CODE_LOST} → code {CODE_RESTORED}",
+        actual=codes,
+    ):
+        return
+    again = events[codes.index(CODE_RESTORED) - 1]
+    if lost is not None and isinstance(lost, Event):
+        c.expect(
+            again.seq != lost.seq and again.uptime_ms >= lost.uptime_ms,
+            "送り直した UPSTREAM_LOST が新しいフレーム（次の seq、今の uptime_ms）でない",
+            ref=repr(again),
+            expected=f"seq≠{lost.seq} uptime_ms≥{lost.uptime_ms}",
+            actual=f"seq={again.seq} uptime_ms={again.uptime_ms}",
+        )
 
 
 @check(

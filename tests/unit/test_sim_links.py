@@ -562,9 +562,10 @@ def test_gw_reports_device_offline_after_uart_silence() -> None:
         gw.tick()
     codes = [o.message["payload"]["code"] for o in gw.drain() if o.kind == c.KIND_EVENT]  # type: ignore[index]
     assert codes == ["DEVICE_OFFLINE"]
+    # 有効なフレームが戻っても、STATE を受けるまでは online に戻さない（v0.2.6 #56）
     gw.feed_uart(encode_frame(Heartbeat(1, 2)))
     codes = [o.message["payload"]["code"] for o in gw.drain() if o.kind == c.KIND_EVENT]  # type: ignore[index]
-    assert codes == ["DEVICE_ONLINE"]
+    assert codes == []
 
 
 # ---------------------------------------------------------------- gw-01 と app-01（request）
@@ -912,7 +913,11 @@ def test_emergency_approval_scenario() -> None:
     assert [a["status"] for a in done.acks] == ["accepted", "done"]
     assert done.acks[0]["cmd_id"] == done.acks[1]["cmd_id"]  # 承認の処理の ULID（#7）
     assert gw.system_mode == "NORMAL"
-    events = [o.message["payload"] for o in out if o.topic.endswith("gw-01/event")]
+    events = [
+        o.message["payload"]
+        for o in out
+        if o.topic.endswith("gw-01/event") and o.message["payload"]["code"] != "BOOT"  # type: ignore[index]
+    ]
     assert [(e["code"], e["severity"]) for e in events] == [("SYSTEM_MODE_CHANGED", "info")]
     # #48：重大度は遷移先（NORMAL は info）、detail は {from, to, reason}
     assert events[0]["detail"] == {
@@ -931,3 +936,146 @@ def test_gw_profile_modes_and_default_mode() -> None:
     assert profile.modes == ("NORMAL", "ALERT", "EMERGENCY")
     gw, _ = _gw()
     assert gw.system_mode == "NORMAL"
+
+
+# ---------------------------------------------------------------- v0.2.6（#54・#56・#57・#58）
+
+
+def _events(mcu: McuC01) -> list[Event]:
+    return [f for f in mcu.sent if isinstance(f, Event)]
+
+
+def test_mcu_resends_upstream_lost_in_new_frame_then_restored() -> None:
+    """#54：回復したら、新しいフレーム（次の seq、今の uptime_ms）で LOST を送り直し、
+    それから RESTORED。
+    """
+    mcu, clock, _ = _mcu()
+    mcu.start()
+    for _ in range(c.UART_UPSTREAM_LOST_S):
+        clock.advance(1)
+        mcu.tick()
+    first_lost = [e for e in _events(mcu) if e.code == 7]
+    assert len(first_lost) == 1
+    clock.advance(1)
+    mcu.feed(encode_frame(Heartbeat(0, 0)))
+    after = _events(mcu)[-2:]
+    assert [e.code for e in after] == [7, 8]  # UPSTREAM_LOST、UPSTREAM_RESTORED の順
+    assert after[0].seq > first_lost[0].seq
+    assert after[1].seq == after[0].seq + 1
+    assert (
+        after[0].uptime_ms > first_lost[0].uptime_ms
+    )  # 今の uptime_ms（gw に再起動と誤解されない）
+    mcu.feed(encode_frame(Heartbeat(1, 1000)))
+    assert [e.code for e in _events(mcu)[-2:]] == [7, 8]  # 回復は1回だけ
+
+
+def test_mcu_forgets_cmd_refs_when_gw_restarts() -> None:
+    """#57：gw の HEARTBEAT の uptime_ms が減ったら、同じ cmd_ref も新しい指令として実行する。"""
+    mcu, _, _ = _mcu()
+    mcu.start()
+    mcu.feed(encode_frame(Heartbeat(0, 50_000)))
+    mcu.feed(encode_frame(Cmd(0, 0, c.UART_OP_SET_FAN_OVERRIDE, 60, (400,))))
+    mcu.feed(encode_frame(Cmd(1, 0, c.UART_OP_SET_FAN_OVERRIDE, 60, (700,))))
+    assert mcu.stats["duplicate_cmd_ref"] == 1 and mcu.fan_pm() == 400  # 同じ起動の中では重複
+    mcu.feed(encode_frame(Heartbeat(0, 120)))  # gw が起動し直した（uptime_ms が減った）
+    mcu.feed(encode_frame(Cmd(0, 0, c.UART_OP_SET_FAN_OVERRIDE, 60, (700,))))
+    acks = [f for f in mcu.sent if isinstance(f, Ack)]
+    assert (acks[-1].cmd_ref, acks[-1].status, acks[-1].applied) == (0, 1, 700)
+    assert mcu.fan_pm() == 700
+    assert mcu.stats["duplicate_cmd_ref"] == 1
+    assert mcu.stats["gw_restart_detected"] == 1
+
+
+def _gw_events(gw: Gw01Lite) -> list[tuple[str, str]]:
+    out = []
+    for o in gw.drain():
+        if o.kind == c.KIND_EVENT:
+            out.append(("event", str(o.message["payload"]["code"])))  # type: ignore[index]
+        elif o.kind in (c.KIND_STATE, c.KIND_TELEMETRY):
+            status = o.message["payload"].get("status", "") if o.kind == c.KIND_STATE else ""  # type: ignore[union-attr]
+            out.append((f"{o.kind}:{o.topic.split('/')[3]}", str(status)))
+    return out
+
+
+def _gw_offline_after_silence(gw: Gw01Lite, clock: VirtualClock) -> None:
+    gw.feed_uart(encode_frame(State(0, 0x0102, 0x01020304, 1000)))
+    gw.feed_uart(encode_frame(Heartbeat(0, 1000)))
+    gw.drain()
+    for _ in range(c.UART_HEARTBEAT_LOSS_S):
+        clock.advance(1)
+        gw.tick()
+    assert ("event", "DEVICE_OFFLINE") in _gw_events(gw)
+    gw.drain_uart()
+
+
+def test_gw_recovers_uart_device_via_get_status_and_state() -> None:
+    """#56：回線が戻ったら GET_STATUS で STATE を求め、STATE で online・DEVICE_ONLINE。
+
+    待ちの間も、同じ起動なら変換する。
+    """
+    gw, clock = _gw()
+    _gw_offline_after_silence(gw, clock)
+    gw.feed_uart(encode_frame(Heartbeat(1, 9000)))  # 有効なフレーム（uptime_ms は増えている）
+    gw.feed_uart(encode_frame(Telemetry(1, 9100, 2500, 0, 1, 0)))
+    events = _gw_events(gw)
+    assert ("telemetry:mcu-c-01", "") in events  # 同じ起動なので変換して出す
+    assert ("event", "DEVICE_ONLINE") not in events and ("state:mcu-c-01", "online") not in events
+    clock.advance(1)
+    gw.tick()
+    (cmd,) = [x for x in _cmds(gw.drain_uart()) if x.op == c.UART_OP_GET_STATUS]
+    gw.feed_uart(encode_frame(State(1, 0x0102, 0x01020304, 1000)))
+    gw.feed_uart(encode_frame(Ack(0, cmd.cmd_ref, 1, 0, 0, 0)))
+    events = _gw_events(gw)
+    online_at = events.index(("state:mcu-c-01", "online"))
+    assert events.index(("event", "DEVICE_ONLINE")) > online_at
+    assert gw.stats["uart_recovery_get_status"] == 1
+
+
+def test_gw_requests_state_again_after_get_status_times_out() -> None:
+    """#56：GET_STATUS を使い切っても STATE が来なければ offline のまま。
+
+    次の有効なフレームで再び求める。
+    """
+    gw, clock = _gw()
+    _gw_offline_after_silence(gw, clock)
+    gw.feed_uart(encode_frame(Heartbeat(1, 9000)))
+    sent = 0
+    for _ in range(12):
+        clock.advance(1)
+        gw.tick()
+        sent += sum(1 for x in _cmds(gw.drain_uart()) if x.op == c.UART_OP_GET_STATUS)
+    assert sent == 1 + c.UART_CMD_MAX_RETRIES
+    assert gw.stats["uart_recovery_get_status"] == 1
+    gw.feed_uart(encode_frame(Heartbeat(2, 21000)))  # 使い切ったあとの有効なフレーム
+    assert gw.stats["uart_recovery_get_status"] == 2
+    assert ("event", "DEVICE_ONLINE") not in _gw_events(gw)
+
+
+def test_gw_recovery_after_device_reboot_waits_for_new_state() -> None:
+    """#56：断の間に作品01が再起動していれば（uptime_ms が減る）、STATE まで変換しない（#23）。"""
+    gw, clock = _gw()
+    _gw_offline_after_silence(gw, clock)
+    gw.feed_uart(encode_frame(Telemetry(0, 300, 2500, 0, 1, 0)))  # uptime_ms が減った
+    assert ("telemetry:mcu-c-01", "") not in _gw_events(gw)
+    assert gw.bridge is not None and gw.bridge.awaiting_state
+    gw.feed_uart(encode_frame(State(0, 0x0102, 0x0A0B0C0D, 1000)))
+    events = _gw_events(gw)
+    assert ("state:mcu-c-01", "online") in events and ("event", "DEVICE_ONLINE") in events
+
+
+def test_gw_and_app_publish_boot_once_after_online_state() -> None:
+    """#58：gw-01・app-01 の代役も、起動時に state（online）のあとで BOOT を1回出す。"""
+    gw, _ = _gw()
+    gw.start()
+    app = App01(load_profile(c.DEVICE_APP_01), VirtualClock(T0), site=c.DEFAULT_SITE)
+    app.start()
+    for device in (gw, app):
+        out = device.drain()
+        kinds = [
+            (o.kind, o.message["payload"].get("status") or o.message["payload"].get("code"))
+            for o in out
+        ]  # type: ignore[union-attr]
+        assert kinds == [(c.KIND_STATE, "online"), (c.KIND_EVENT, "BOOT")]
+        boot = out[1].message
+        assert boot["payload"]["detail"]["reset_reason"] == "power_on"  # type: ignore[index]
+        assert validate(boot) == []

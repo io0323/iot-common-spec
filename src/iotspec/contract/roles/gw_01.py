@@ -21,6 +21,7 @@ from iotspec.clock import SystemClock
 from iotspec.constants import (
     DEVICE_APP_01,
     DEVICE_MCU_C_01,
+    KIND_EVENT,
     KIND_REQUEST,
     KIND_REQUEST_ACK,
     KIND_STATE,
@@ -29,12 +30,14 @@ from iotspec.constants import (
     UART_CMD_MAX_RETRIES,
     UART_CMD_RATE_PER_S,
     UART_HEARTBEAT_LOSS_S,
+    UART_HEARTBEAT_PERIOD_S,
     UART_OP_GET_DIAG,
+    UART_OP_GET_STATUS,
 )
 from iotspec.contract.context import ContractContext, Observed, UartPeer
 from iotspec.contract.core import Checker, Skip, check
 from iotspec.ids import new_ulid
-from iotspec.uart.frames import Ack, Cmd, Diag, Frame, State
+from iotspec.uart.frames import Ack, Cmd, Diag, Discarded, Frame, Heartbeat, State, Telemetry
 
 ROLE = "gw-01"
 GOLDEN_DIR = Path(__file__).resolve().parents[4] / "uart" / "golden"
@@ -46,6 +49,12 @@ HOLD_ACKS_S = 6.0
 REQUESTS = 6
 FINISH_WAIT_S = 20.0
 OFFLINE_MARGIN_S = 3.0
+STARTUP_CMD_WAIT_S = 4.0
+RECOVERY_GET_STATUS_WAIT_S = 2 * UART_HEARTBEAT_PERIOD_S + 2.0
+"""回線が戻ってから GET_STATUS が来るまで待つ時間（有効なフレームは HEARTBEAT で1秒ごとに届く）。"""
+RECOVERY_HOLD_S = 1.5
+"""STATE を送らずに offline のままであることを確かめる時間。"""
+RECOVERY_ONLINE_WAIT_S = 4.0
 _TIMING_TOLERANCE_S = 0.25
 """pty とイベントループの揺らぎを見込んだ時間の許容。"""
 
@@ -169,7 +178,7 @@ async def golden_conversion(ctx: ContractContext, c: Checker) -> None:
             o.message.get("ts_source") == "gateway", "ts_source が gateway でない", ref=o.ref()
         )
     # STATE より前・再起動の検知のあとは GET_STATUS で STATE を求める（第7章）
-    asked = [cmd for at, cmd in dev.cmds if at >= started and cmd.op == 0x10]
+    asked = [cmd for at, cmd in dev.cmds if at >= started and cmd.op == UART_OP_GET_STATUS]
     c.expect(
         bool(asked), "STATE 待ちになっても GET_STATUS を送ってこない", expected="GET_STATUS の CMD"
     )
@@ -185,6 +194,43 @@ async def golden_conversion(ctx: ContractContext, c: Checker) -> None:
     dev.peer.reset_uptime(3000)
     dev.peer.set_next_seq(State.TYPE, 1)
     ctx.options["golden_done"] = True
+
+
+@check(
+    ROLE,
+    "startup_heartbeat_get_status",
+    "起動後、最初の CMD より前に HEARTBEAT を送り、最初の CMD は GET_STATUS（STATE を求める）"
+    "（v0.2.6 #56・#57）",
+    order=6,
+    needs_target_control=True,
+)
+async def startup_heartbeat_get_status(ctx: ContractContext, c: Checker) -> None:
+    dev = device(ctx)
+    if not dev.cmds:
+        # ゴールデンを送っていない（--only）ときは、STATE より前のフレームを1つ送る
+        dev.peer.send(Telemetry(dev.peer.next_seq(Telemetry.TYPE), 500, 2500, 0, 1, 0))
+        await dev.peer.wait_frame(lambda f: isinstance(f, Cmd), STARTUP_CMD_WAIT_S)
+    frames = [r.frame for r in dev.peer.received if not isinstance(r.frame, Discarded)]
+    first_cmd = next((i for i, f in enumerate(frames) if isinstance(f, Cmd)), None)
+    if not c.expect(first_cmd is not None, "起動後に CMD（GET_STATUS）が来ない"):
+        return
+    assert first_cmd is not None
+    first_heartbeat = next((i for i, f in enumerate(frames) if isinstance(f, Heartbeat)), None)
+    c.expect(
+        first_heartbeat is not None and first_heartbeat < first_cmd,
+        "最初の CMD より前に HEARTBEAT を送っていない（作品01が gw の再起動に気づけない）",
+        expected="HEARTBEAT → CMD",
+        actual=[type(f).__name__ for f in frames[: first_cmd + 1]],
+    )
+    cmd = frames[first_cmd]
+    assert isinstance(cmd, Cmd)
+    c.expect(
+        cmd.op == UART_OP_GET_STATUS,
+        "起動後の最初の CMD が GET_STATUS でない",
+        ref=f"cmd_ref={cmd.cmd_ref}",
+        expected=f"op 0x{UART_OP_GET_STATUS:02x}",
+        actual=f"op 0x{cmd.op:02x}",
+    )
 
 
 async def _requests(ctx: ContractContext, count: int, base_level: int) -> list[dict[str, Any]]:
@@ -441,4 +487,99 @@ async def bridged_offline_state(ctx: ContractContext, c: Checker) -> None:
         retained is not None and retained["payload"]["status"] == "offline",
         "offline の state が retain されていない",
         actual=None if retained is None else retained["payload"]["status"],
+    )
+    ctx.options["uart_offline"] = True
+
+
+def _is_online_state(o: Observed) -> bool:
+    return (
+        o.device_id == DEVICE_MCU_C_01
+        and o.kind == KIND_STATE
+        and not o.retain
+        and (o.message or {}).get("payload", {}).get("status") == "online"
+    )
+
+
+def _is_device_online(ctx: ContractContext, o: Observed) -> bool:
+    payload = (o.message or {}).get("payload", {})
+    return (
+        o.device_id == ctx.device_id
+        and o.kind == KIND_EVENT
+        and payload.get("code") == "DEVICE_ONLINE"
+        and payload.get("detail", {}).get("device_id") == DEVICE_MCU_C_01
+    )
+
+
+@check(
+    ROLE,
+    "uart_recovery_get_status",
+    "回線断で offline にした UART デバイスから有効なフレームが戻ると GET_STATUS で STATE を求め、"
+    "STATE を受けるまでは offline のまま（同じ起動なら変換は続ける）、STATE で online の state と"
+    "DEVICE_ONLINE を出す（v0.2.6 #56）",
+    order=45,
+)
+async def uart_recovery_get_status(ctx: ContractContext, c: Checker) -> None:
+    if not ctx.options.get("uart_offline"):
+        raise Skip("UART デバイスを offline にできていない（bridged_offline_state が先に要る）")
+    dev = device(ctx)
+    dev.hold = True  # GET_STATUS に答えない（STATE を送るまで offline のままか確かめる）
+    resumed = time.monotonic()
+    dev.peer.start_heartbeat()  # 同じ起動の続き（uptime_ms は減らない）
+    dev.peer.send(Telemetry(dev.peer.next_seq(Telemetry.TYPE), dev.peer.uptime_ms(), 2400, 0, 1, 0))
+    asked = await dev.peer.wait_frame(
+        lambda f: isinstance(f, Cmd) and f.op == UART_OP_GET_STATUS,
+        RECOVERY_GET_STATUS_WAIT_S,
+        since=resumed,
+    )
+    c.expect(
+        asked is not None,
+        "有効なフレームが戻っても GET_STATUS で STATE を求めない",
+        expected=f"{RECOVERY_GET_STATUS_WAIT_S:g}秒以内に GET_STATUS",
+    )
+    await asyncio.sleep(RECOVERY_HOLD_S)
+    early = [
+        o
+        for o in ctx.observer.messages
+        if o.at >= resumed and (_is_online_state(o) or _is_device_online(ctx, o))
+    ]
+    c.expect(
+        not early,
+        "STATE を受ける前に online に戻した",
+        ref=early[0].ref() if early else None,
+        expected="STATE を受けるまで offline",
+    )
+    converted = [
+        o
+        for o in ctx.observer.select(device_id=DEVICE_MCU_C_01, since=resumed)
+        if o.kind == "telemetry" and not o.retain
+    ]
+    c.expect(
+        bool(converted),
+        "STATE 待ちの間、同じ起動の TELEMETRY を変換しない",
+        expected="telemetry 1件以上",
+    )
+    answered = time.monotonic()
+    dev.peer.send(State(dev.peer.next_seq(State.TYPE), 0x0103, LAST_GOLDEN_BOOT_ID, 2000))
+    dev.release()  # 保留した GET_STATUS に ACK を返す
+    online = await ctx.observer.wait_for(_is_online_state, RECOVERY_ONLINE_WAIT_S, since=answered)
+    if not c.expect(
+        online is not None,
+        "STATE を受けても UART デバイスの online の state を発行しない",
+        expected=f"{RECOVERY_ONLINE_WAIT_S:g}秒以内",
+    ):
+        return
+    assert online is not None and online.message is not None
+    c.expect(
+        online.message["payload"].get("bridged_by") == ctx.device_id,
+        "online の state に bridged_by がない",
+        ref=online.ref(),
+        expected=ctx.device_id,
+    )
+    event = await ctx.observer.wait_for(
+        lambda o: _is_device_online(ctx, o), RECOVERY_ONLINE_WAIT_S, since=answered
+    )
+    c.expect(
+        event is not None,
+        "online に戻しても DEVICE_ONLINE を出さない",
+        expected=f"detail.device_id={DEVICE_MCU_C_01}",
     )
