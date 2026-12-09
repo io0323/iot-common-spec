@@ -91,6 +91,18 @@ CMD_DEDUP_CAPACITY: Final = 64
 """02 が記憶する cmd_id と結果の件数。"""
 CMD_DEDUP_TTL_S: Final = 600
 """02 が cmd_id と結果を記憶する期間（10分）。"""
+CMD_EXPIRY_MARGIN_S: Final = 2
+"""時計のずれと配送の余裕（v0.2.7 #60）。expires_at と TIMED_OUT の両方に足す。"""
+CMD_EXPIRES_AFTER_S: Final = CMD_ACK_TIMEOUT_S * (1 + CMD_MAX_RETRIES) + CMD_EXPIRY_MARGIN_S
+"""03 が cmd に付ける expires_at は「最初の送信＋この秒数」。
+
+再送の最大時間8秒＋余裕2秒＝10秒（#60）。
+"""
+CMD_TIMED_OUT_AFTER_S: Final = CMD_EXPIRES_AFTER_S + CMD_EXPIRY_MARGIN_S
+"""03 が TIMED_OUT（要求元に failed）とするのは「最初の送信＋この秒数」。
+
+expires_at＋余裕＝12秒（#60）。
+"""
 
 # 03 → 01（UART CMD）
 UART_ACK_TIMEOUT_S: Final = 2
@@ -126,7 +138,8 @@ LEASE_MIN_S: Final = 1
 LEASE_MAX_S: Final = 600
 """lease_s の上限。"""
 LEASE_RENEW_DIVISOR: Final = 3
-"""03 は lease_s の3分の1ごとに新しい cmd_id で送り直す（60秒なら20秒ごと）。"""
+"""制御を続けるときは lease_s の3分の1ごとに送り直す（60秒なら20秒ごと）。03 自身のルールの hold は
+新しい cmd_id で、request から作ったリースは要求元（04）が新しい request_id で（v0.2.7 #59）。"""
 
 # --- データ品質（第5章） ---
 STALE_PERIOD_MULTIPLIER: Final = 3

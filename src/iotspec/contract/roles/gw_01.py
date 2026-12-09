@@ -17,10 +17,17 @@ import time
 from pathlib import Path
 from typing import Any
 
-from iotspec.clock import SystemClock
+from iotspec.clock import SystemClock, parse_ts
 from iotspec.constants import (
+    CMD_ACK_TIMEOUT_S,
+    CMD_EXPIRES_AFTER_S,
+    CMD_EXPIRY_MARGIN_S,
+    CMD_MAX_RETRIES,
+    CMD_TIMED_OUT_AFTER_S,
     DEVICE_APP_01,
     DEVICE_MCU_C_01,
+    DEVICE_MCU_CPP_01,
+    KIND_CMD,
     KIND_EVENT,
     KIND_REQUEST,
     KIND_REQUEST_ACK,
@@ -55,6 +62,18 @@ RECOVERY_GET_STATUS_WAIT_S = 2 * UART_HEARTBEAT_PERIOD_S + 2.0
 RECOVERY_HOLD_S = 1.5
 """STATE を送らずに offline のままであることを確かめる時間。"""
 RECOVERY_ONLINE_WAIT_S = 4.0
+EXPIRY_WAIT_S = CMD_TIMED_OUT_AFTER_S + 8.0
+"""request を送ってから failed を待つ時間（TIMED_OUT は最初の送信＋12秒の後）。"""
+EXPIRES_TOLERANCE_S = 1.0
+"""expires_at と「最初の送信＋10秒」の差の許容（送信と ts の採り方の揺らぎ）。"""
+_MQTT_STATE = {
+    "status": "online",
+    "mode": "auto",
+    "channels": [],
+    "actuators": [{"id": "fan_main", "min": 0, "max": 1000, "max_on_s": None}],
+    "fw_version": "contract",
+}
+"""相手役の mcu-cpp-01 が発行する online の state（ack は返さない）。"""
 _TIMING_TOLERANCE_S = 0.25
 """pty とイベントループの揺らぎを見込んだ時間の許容。"""
 
@@ -430,6 +449,117 @@ async def request_ack(ctx: ContractContext, c: Checker) -> None:
             ref=found.ref(),
             expected=cmd_ids,
             actual=p.get("cmd_id"),
+        )
+
+
+def _is_cmd_to(o: Observed, device_id: str, cmd_id: str | None) -> bool:
+    if o.device_id != device_id or o.kind != KIND_CMD or o.message is None:
+        return False
+    return cmd_id is None or o.message.get("payload", {}).get("cmd_id") == cmd_id
+
+
+@check(
+    ROLE,
+    "cmd_expires_at",
+    "MQTT のデバイスへの cmd に expires_at（最初の送信＋10秒）を付け、再送も同じ値。"
+    "ack が来なければ failed（target_offline）を返すのは expires_at＋余裕（2秒）の後（v0.2.7 #60）",
+    order=35,
+)
+async def cmd_expires_at(ctx: ContractContext, c: Checker) -> None:
+    # 相手役の mcu-cpp-01：online の state を出し、cmd には答えない
+    await ctx.publish_as(DEVICE_MCU_CPP_01, KIND_STATE, _MQTT_STATE, topic_device=DEVICE_MCU_CPP_01)
+    await asyncio.sleep(SETTLE_S)
+    started = time.monotonic()
+    request_id = new_ulid(SystemClock())
+    payload: dict[str, Any] = {
+        "request_id": request_id,
+        "kind": "manual",
+        "target": DEVICE_MCU_CPP_01,
+        "op": "set_actuator",
+        "args": {"id": "fan_main", "level": 500},
+        "lease_s": 30,
+    }
+    await ctx.publish_as(DEVICE_APP_01, KIND_REQUEST, payload, topic_device=DEVICE_APP_01)
+
+    def final(o: Observed) -> bool:
+        p = (o.message or {}).get("payload", {})
+        return (
+            o.kind == KIND_REQUEST_ACK
+            and p.get("request_id") == request_id
+            and p.get("status") in ("done", "failed", "rejected")
+        )
+
+    result = await ctx.observer.wait_for(final, EXPIRY_WAIT_S, since=started)
+    acks = [o.message["payload"] for o in _acks_for(ctx, request_id, started) if o.message]
+    cmd_id = next((a.get("cmd_id") for a in acks if a.get("cmd_id")), None)
+    cmds = [
+        o for o in ctx.observer.select(since=started) if _is_cmd_to(o, DEVICE_MCU_CPP_01, cmd_id)
+    ]
+    if not c.expect(
+        bool(cmds),
+        "request を送っても mcu-cpp-01 への cmd が来ない",
+        ref=f"request_id={request_id}",
+        actual=[a.get("status") for a in acks],
+    ):
+        return
+    first = cmds[0]
+    assert first.message is not None
+    expires = [(o.message or {}).get("payload", {}).get("expires_at") for o in cmds]
+    c.expect(
+        all(isinstance(e, str) for e in expires),
+        "cmd に expires_at がない",
+        ref=first.ref(),
+        expected="すべての cmd（再送を含む）に expires_at",
+        actual=expires,
+    )
+    c.expect(
+        len(set(expires)) == 1,
+        "再送の cmd の expires_at が最初の送信と違う",
+        ref=first.ref(),
+        actual=sorted({str(e) for e in expires}),
+    )
+    if isinstance(expires[0], str):
+        window = (parse_ts(expires[0]) - parse_ts(first.message["ts"])).total_seconds()
+        retry_s = CMD_ACK_TIMEOUT_S * (1 + CMD_MAX_RETRIES)
+        c.expect(
+            retry_s <= window <= CMD_EXPIRES_AFTER_S + EXPIRES_TOLERANCE_S,
+            "expires_at が「最初の送信＋10秒」でない（再送の最大時間を覆わない、または長すぎる）",
+            ref=first.ref(),
+            expected=f"最初の送信＋{CMD_EXPIRES_AFTER_S}秒（{retry_s}〜"
+            f"{CMD_EXPIRES_AFTER_S + EXPIRES_TOLERANCE_S:g}秒）",
+            actual=f"{window:.3f}秒",
+        )
+    if not c.expect(
+        result is not None and result.message is not None,
+        "ack を返さない mcu-cpp-01 への request に最終結果が返らない",
+        ref=f"request_id={request_id}",
+        expected=f"{EXPIRY_WAIT_S:g}秒以内に failed",
+    ):
+        return
+    assert result is not None and result.message is not None
+    p = result.message["payload"]
+    c.expect(
+        (p["status"], p.get("reason")) == ("failed", "target_offline"),
+        "再送を使い切った指令の最終結果が failed（target_offline）でない",
+        ref=result.ref(),
+        expected="failed（target_offline）",
+        actual=f"{p['status']}（{p.get('reason')}）",
+    )
+    if isinstance(expires[0], str):
+        late = (parse_ts(result.message["ts"]) - parse_ts(expires[0])).total_seconds()
+        c.expect(
+            late >= CMD_EXPIRY_MARGIN_S,
+            "failed を expires_at＋余裕より前に返した（失敗と返した指令が、まだ実行されうる）",
+            ref=result.ref(),
+            expected=f"expires_at（{expires[0]}）＋{CMD_EXPIRY_MARGIN_S}秒以後",
+            actual=f"expires_at{late:+.3f}秒（{result.message['ts']}）",
+        )
+        c.expect(
+            result.at - first.at >= CMD_EXPIRES_AFTER_S - _TIMING_TOLERANCE_S,
+            "failed が最初の cmd から expires_at までの時間より早く届いた",
+            ref=result.ref(),
+            expected=f"{CMD_EXPIRES_AFTER_S}秒以上",
+            actual=f"{result.at - first.at:.2f}秒",
         )
 
 

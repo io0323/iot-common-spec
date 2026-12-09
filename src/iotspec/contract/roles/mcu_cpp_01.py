@@ -7,11 +7,13 @@
 from __future__ import annotations
 
 import time
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from iotspec.clock import SystemClock
+from iotspec.clock import SystemClock, format_ts
 from iotspec.constants import (
     CMD_ACK_TIMEOUT_S,
+    CMD_EXPIRES_AFTER_S,
     DEVICE_GW_01,
     KIND_CMD,
     KIND_CMD_ACK,
@@ -31,6 +33,8 @@ LEASE_S = 3
 """リース期限切れのチェックで使う短いリース。"""
 LIMITED_EXTRA_S = 30
 LWT_WAIT_S = 5.0
+EXPIRED_AGO_S = 5
+"""期限切れのチェックで、expires_at を今よりこの秒数だけ前にする（時計のずれの余裕より大きく）。"""
 _DONE = ("done",)
 
 
@@ -231,6 +235,69 @@ async def duplicate_cmd_id(ctx: ContractContext, c: Checker) -> None:
         ref=f"{target['id']}",
         expected=300,
         actual=None if level is None else level[0],
+    )
+    await send_cmd(ctx, new_cmd("release", {"id": target["id"]}))
+
+
+def _expires_at(offset_s: float) -> str:
+    return format_ts(datetime.now(UTC) + timedelta(seconds=offset_s))
+
+
+@check(
+    ROLE,
+    "expired_cmd",
+    "expires_at を過ぎて届いた cmd は rejected（expired）で弾き、実行しない。"
+    "期限内の cmd は実行する（v0.2.7 #60）",
+    order=35,
+)
+async def expired_cmd(ctx: ContractContext, c: Checker) -> None:
+    target = await actuator(ctx, with_max_on=False)
+    if target is None:
+        raise Skip("max_on_s のないアクチュエーターが state にない")
+    period = period_s(await target_state(ctx))
+    late = new_cmd(
+        "set_actuator",
+        {"id": target["id"], "level": 900},
+        lease_s=30,
+        expires_at=_expires_at(-EXPIRED_AGO_S),
+    )
+    since = await send_cmd(ctx, late)
+    got = await wait_ack(ctx, late["cmd_id"], since)
+    if c.expect(
+        got is not None, "期限切れの cmd に ack が返らない", ref=f"cmd_id={late['cmd_id']}"
+    ):
+        assert got is not None and got.message is not None
+        p = got.message["payload"]
+        c.expect(
+            (p["status"], p.get("reason")) == ("rejected", "expired"),
+            "期限切れの cmd を rejected（expired）で弾かない",
+            ref=got.ref(),
+            expected="rejected（expired）",
+            actual=f"{p['status']}（{p.get('reason')}）",
+        )
+    level = await telemetry_level(ctx, target["id"], since + period, period * 4)
+    c.expect(
+        level is not None and level[0] != 900 and level[1] != "auto",
+        "期限切れの cmd を実行した（出力がその値・priority になった）",
+        ref=f"{target['id']}",
+        expected="900・auto 以外",
+        actual=level,
+    )
+    # 期限内（最初の送信＋10秒）の cmd は普段どおり実行する
+    fresh = new_cmd(
+        "set_actuator",
+        {"id": target["id"], "level": 400},
+        lease_s=30,
+        expires_at=_expires_at(CMD_EXPIRES_AFTER_S),
+    )
+    since2 = await send_cmd(ctx, fresh)
+    ok = await wait_ack(ctx, fresh["cmd_id"], since2)
+    c.expect(
+        ok is not None and ok.message is not None and ok.message["payload"]["status"] == "done",
+        "期限内の cmd（expires_at 付き）が done にならない",
+        ref=f"cmd_id={fresh['cmd_id']}",
+        expected="done",
+        actual=None if ok is None or ok.message is None else ok.message["payload"]["status"],
     )
     await send_cmd(ctx, new_cmd("release", {"id": target["id"]}))
 

@@ -19,13 +19,13 @@ JSON Schema、サンプル電文、UART ゴールデンフレーム、共通シ�
 
 **仕様の正は [docs/spec.md](docs/spec.md) と [schemas/](schemas/) です。**
 spec.md は説明であり、両者が食い違う場合は schemas/ を正とします（spec.md 第1章）。
-仕様に書かれていなかった点の決定は [docs/open-questions.md](docs/open-questions.md) にあります（v0.2.2 で #1〜#44、v0.2.3 で #45〜#48、v0.2.4 で #49・#50、v0.2.5 で #51〜#53、v0.2.6 で #54〜#58 を確定）。
+仕様に書かれていなかった点の決定は [docs/open-questions.md](docs/open-questions.md) にあります（v0.2.2 で #1〜#44、v0.2.3 で #45〜#48、v0.2.4 で #49・#50、v0.2.5 で #51〜#53、v0.2.6 で #54〜#58、v0.2.7 で #59〜#64 を確定）。
 
 ## 取り込み方
 
 ```sh
-uv add "iotspec @ git+https://github.com/io0323/iot-common-spec@v0.2.6"        # ライブラリとして
-uv tool install "iotspec @ git+https://github.com/io0323/iot-common-spec@v0.2.6"  # コマンドだけ
+uv add "iotspec @ git+https://github.com/io0323/iot-common-spec@v0.2.7"        # ライブラリとして
+uv tool install "iotspec @ git+https://github.com/io0323/iot-common-spec@v0.2.7"  # コマンドだけ
 ```
 
 パッケージには Schema・プロファイル・シナリオ・UART ゴールデンが同梱されています。

@@ -5,6 +5,11 @@
 - 受理（accepted）から REQUEST_FINAL_RESULT_TIMEOUT_S（60秒）以内に最終結果が来なければ
   failed（gateway_timeout）
 - 手動操作の request_id は通常の ULID、スケジュール実行は schedule_request_id で決定的に作る
+- リースの更新（v0.2.7 #59）：request に hold_s があれば、その秒数のあいだ lease_s/3 ごとに
+  **新しい request_id** で同じ request を送り直す（同じ request_id では、重複として
+  前の結果が返るだけ）。
+  スケジュール実行の送り直しは、送り直す時刻を planned_at にした新しい予定実行として作る
+  （request_id は決定的なまま）。hold_s を過ぎたら送り直さず、リースは期限で切れる
 
 通信は持たない。送る電文は outbox に積む。時刻は Clock から取る。
 """
@@ -15,7 +20,7 @@ import json
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from iotspec.clock import Clock, format_ts
@@ -24,6 +29,8 @@ from iotspec.constants import (
     KIND_REQUEST,
     KIND_REQUEST_ACK,
     KIND_STATE,
+    LEASE_DEFAULT_S,
+    LEASE_RENEW_DIVISOR,
     QOS_BY_KIND,
     REQUEST_FINAL_RESULT_TIMEOUT_S,
     REQUEST_MAX_RETRIES,
@@ -38,7 +45,7 @@ from iotspec.profile import Profile
 from iotspec.schema import validate
 from iotspec.sim.devices import Outgoing
 
-__all__ = ["App01", "RequestState"]
+__all__ = ["App01", "Hold", "RequestState"]
 
 BOOT_RESET_REASON = "power_on"
 """代役の app-01 が起動時の BOOT に入れる reset_reason（代役の選択。#58）。"""
@@ -64,6 +71,17 @@ class RequestState:
         return self.status in _FINAL
 
 
+@dataclass
+class Hold:
+    """リースを更新し続ける request（v0.2.7 #59）。"""
+
+    spec: Mapping[str, Any]
+    until: datetime
+    interval: timedelta
+    next_at: datetime
+    request_ids: list[str] = field(default_factory=list)
+
+
 class App01:
     def __init__(
         self, profile: Profile, clock: Clock, *, site: str, boot_id: str | None = None
@@ -75,6 +93,7 @@ class App01:
         self.builder = EnvelopeBuilder(self.device_id, clock, SeqCounter(boot_id))
         self.outbox: list[Outgoing] = []
         self.requests: dict[str, RequestState] = {}
+        self.holds: list[Hold] = []
         self.stats: Counter[str] = Counter()
 
     @property
@@ -134,7 +153,22 @@ class App01:
     # ------------------------------------------------------------ 送信
 
     def request(self, spec: Mapping[str, Any]) -> RequestState:
-        """シナリオの request 定義から request を作って送る。"""
+        """シナリオの request 定義から request を作って送る。
+
+        hold_s があれば、その間リースを更新し続ける。
+        """
+        state = self._new_request(spec)
+        hold_s = spec.get("hold_s")
+        if hold_s is not None:
+            now = self.clock.now()
+            lease_s = float(spec.get("lease_s", LEASE_DEFAULT_S))
+            interval = timedelta(seconds=lease_s / LEASE_RENEW_DIVISOR)
+            hold = Hold(spec, now + timedelta(seconds=float(hold_s)), interval, now + interval)
+            hold.request_ids.append(state.request_id)
+            self.holds.append(hold)
+        return state
+
+    def _new_request(self, spec: Mapping[str, Any]) -> RequestState:
         now = self.clock.now()
         kind = spec["kind"]
         if kind == "schedule":
@@ -170,8 +204,9 @@ class App01:
         state.last_sent = self.clock.now()
 
     def tick(self) -> None:
-        """1秒ごと：応答待ちの再送と、最終結果の期限切れ。"""
+        """1秒ごと：リースの更新、応答待ちの再送と、最終結果の期限切れ。"""
         now = self.clock.now()
+        self._renew(now)
         for state in self.requests.values():
             if state.final:
                 continue
@@ -188,6 +223,17 @@ class App01:
                 assert state.accepted_at is not None
                 if (now - state.accepted_at).total_seconds() >= REQUEST_FINAL_RESULT_TIMEOUT_S:
                     self._fail(state)
+
+    def _renew(self, now: datetime) -> None:
+        """hold の間、lease_s/3 ごとに新しい request_id で送り直す（#59）。"""
+        for hold in self.holds:
+            if now < hold.next_at or now >= hold.until:
+                continue
+            state = self._new_request(hold.spec)
+            hold.request_ids.append(state.request_id)
+            self.stats["lease_renewed"] += 1
+            while hold.next_at <= now:
+                hold.next_at += hold.interval
 
     def _fail(self, state: RequestState) -> None:
         state.status = "failed"

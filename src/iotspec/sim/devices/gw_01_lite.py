@@ -10,6 +10,12 @@
   GET_DIAG は内部の操作（submit_internal）で、DIAG は MQTT に変換せず diag_history に残し、
   その ACK も cmd/ack にしない（v0.2.2 #37）
 
+- MQTT のデバイス宛ての指令（request_rules の result が cmd のとき。v0.2.7 #60）：request を
+  cmd に変えて送る。cmd には expires_at（最初の送信＋CMD_EXPIRES_AFTER_S）を付け、
+  ack が2秒来なければ同じ cmd_id・同じ expires_at で最大3回再送する。TIMED_OUT（要求元に
+  failed、target_offline）は expires_at＋余裕（最初の送信＋CMD_TIMED_OUT_AFTER_S）を過ぎてからにし、
+  それまでに届いた ack は使う
+
 通信は持たない。MQTT へ送る電文は outbox、UART へ送るバイト列は uart_tx に積む。
 時刻は Clock から取る。
 """
@@ -23,10 +29,15 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Final, get_args
 
-from iotspec.clock import Clock, parse_ts
+from iotspec.clock import Clock, format_ts, parse_ts
 from iotspec.constants import (
+    CMD_ACK_TIMEOUT_S,
+    CMD_EXPIRES_AFTER_S,
+    CMD_MAX_RETRIES,
     CMD_REF_MODULO,
+    CMD_TIMED_OUT_AFTER_S,
     DEVICE_APP_01,
+    KIND_CMD,
     KIND_CMD_ACK,
     KIND_EVENT,
     KIND_REQUEST,
@@ -54,7 +65,7 @@ from iotspec.sim.scenario import Fault
 from iotspec.uart.bridge import NOT_CONVERTED, CommandRejected, UartBridge
 from iotspec.uart.frames import DiscardReason, encode_frame
 
-__all__ = ["CmdRecord", "Gw01Lite", "RequestRecord"]
+__all__ = ["CmdRecord", "Gw01Lite", "MqttCmdRecord", "RequestRecord"]
 
 _DECODE_ERRORS: Final = frozenset(get_args(DiscardReason))
 """復号できなかったフレームの破棄理由。これらは UART デバイスが生きている証拠にしない（#56）。"""
@@ -110,6 +121,26 @@ class CmdRecord:
 
 
 @dataclass
+class MqttCmdRecord:
+    """MQTT のデバイスへの指令1件の経過（v0.2.7 #60）。"""
+
+    cmd_id: str
+    target: str
+    payload: dict[str, Any]
+    request_id: str
+    first_sent: datetime
+    last_sent: datetime
+    attempts: int = 1
+    ack: dict[str, Any] | None = None
+    timed_out: bool = False
+
+    @property
+    def settled(self) -> bool:
+        """最終結果が出た（タイムアウト、または accepted 以外の ack）。"""
+        return self.timed_out or (self.ack is not None and self.ack.get("status") != "accepted")
+
+
+@dataclass
 class RequestRecord:
     """受けた request 1件の状態。"""
 
@@ -152,6 +183,7 @@ class Gw01Lite:
         self.uart_tx = bytearray()
         self.stats: Counter[str] = Counter()
         self.requests: dict[str, RequestRecord] = {}
+        self.mqtt_cmds: dict[str, MqttCmdRecord] = {}
         self.cmds: dict[str, CmdRecord] = {}
         self.diag_history: list[dict[str, Any]] = []
         """受けた DIAG（復号した項目、受信時刻、boot_id）。MQTT には出さない（#37）。"""
@@ -182,8 +214,19 @@ class Gw01Lite:
         return TOPIC_FORMAT.format(site=self.site, device_id=device_id or self.device_id, kind=kind)
 
     def subscriptions(self) -> list[str]:
-        """購読するトピック（app-01 の request）。"""
-        return [self.topic(KIND_REQUEST, DEVICE_APP_01)]
+        """購読するトピック（app-01 の request と、MQTT で指令を送るデバイスの cmd/ack）。"""
+        return [self.topic(KIND_REQUEST, DEVICE_APP_01)] + [
+            self.topic(KIND_CMD_ACK, target) for target in self._mqtt_cmd_targets()
+        ]
+
+    def _mqtt_cmd_targets(self) -> list[str]:
+        return sorted(
+            {
+                str(r["target"])
+                for r in self.request_rules
+                if r.get("result") == "cmd" and "target" in r
+            }
+        )
 
     def will(self) -> Outgoing:
         return self._offline_state()
@@ -276,8 +319,10 @@ class Gw01Lite:
         )
 
     def tick(self) -> None:
-        """1秒ごと：request の結果、自分の telemetry、UART の HEARTBEAT・指令、生存確認。"""
+        """1秒ごと：request の結果、MQTT の指令の再送と期限、自分の telemetry、UART の
+        HEARTBEAT・指令、生存確認。"""
         self._complete_requests()
+        self._mqtt_cmd_tick(self.clock.now())
         self._publish_own_telemetry(self.clock.now())
         if self.bridge is not None:
             self._uart_tick()
@@ -299,6 +344,9 @@ class Gw01Lite:
             message = json.loads(payload)
         except (json.JSONDecodeError, UnicodeDecodeError):
             self.stats["invalid_request"] += 1
+            return
+        if topic.endswith("/" + KIND_CMD_ACK):
+            self._on_mqtt_ack(message)
             return
         if validate(message) or message.get("schema") != SCHEMA_NAMES[KIND_REQUEST]:
             self.stats["invalid_request"] += 1
@@ -340,6 +388,11 @@ class Gw01Lite:
             record.status = "rejected"
         elif record.result == "system_mode":
             self._on_mode_request(record, request, now)
+        elif record.result == "cmd":
+            # MQTT のデバイス宛て：作品03と同じく cmd（expires_at 付き）に変えて送る（#60）
+            mqtt_cmd = self._send_mqtt_cmd(request, now)
+            record.status = "accepted"
+            record.cmd_id = mqtt_cmd.cmd_id
         elif record.result == "uart":
             # UART のデバイス宛て：作品03と同じく指令に変えて送り、ACK で最終結果を返す
             payload = {k: request[k] for k in ("op", "args", "lease_s") if k in request}
@@ -402,6 +455,74 @@ class Gw01Lite:
                 if record.result == "approve":
                     self._set_system_mode(NORMAL_MODE, APPROVED_BY_REQUEST)
                 self._respond(record)
+
+    # ------------------------------------------------------------ MQTT のデバイスへの指令（#60）
+
+    def _send_mqtt_cmd(self, request: Mapping[str, Any], now: datetime) -> MqttCmdRecord:
+        cmd_id = new_ulid(self.clock)
+        payload: dict[str, Any] = {"cmd_id": cmd_id, "op": request["op"]}
+        for key in ("args", "lease_s"):
+            if key in request:
+                payload[key] = request[key]
+        payload["priority"] = "schedule" if request["kind"] == "schedule" else "manual"
+        payload["origin"] = {"kind": "request", "ref": str(request["request_id"])}
+        payload["expires_at"] = format_ts(now + timedelta(seconds=CMD_EXPIRES_AFTER_S))
+        record = MqttCmdRecord(
+            cmd_id, str(request["target"]), payload, str(request["request_id"]), now, now
+        )
+        self.mqtt_cmds[cmd_id] = record
+        self._publish(KIND_CMD, payload, topic_device=record.target)
+        return record
+
+    def _mqtt_cmd_tick(self, now: datetime) -> None:
+        for record in self.mqtt_cmds.values():
+            if record.settled:
+                continue
+            if (now - record.first_sent).total_seconds() >= CMD_TIMED_OUT_AFTER_S:
+                # expires_at＋余裕を過ぎた：もう実行されないので TIMED_OUT（#60）
+                record.timed_out = True
+                self.stats["mqtt_cmd_timeout"] += 1
+                self._finish_mqtt_request(record)
+            elif (
+                record.ack is None
+                and record.attempts <= CMD_MAX_RETRIES
+                and (now - record.last_sent).total_seconds() >= CMD_ACK_TIMEOUT_S
+            ):
+                # 同じ cmd_id・同じ expires_at で再送（エンベロープは新しく作る）
+                record.attempts += 1
+                record.last_sent = now
+                self.stats["mqtt_cmd_retransmitted"] += 1
+                self._publish(KIND_CMD, record.payload, topic_device=record.target)
+
+    def _on_mqtt_ack(self, message: Mapping[str, Any]) -> None:
+        if validate(message) or message.get("schema") != SCHEMA_NAMES[KIND_CMD_ACK]:
+            self.stats["invalid_ack"] += 1
+            return
+        ack = message["payload"]
+        record = self.mqtt_cmds.get(str(ack["cmd_id"]))
+        if record is None:
+            self.stats["unknown_ack"] += 1
+            return
+        if record.settled:
+            self.stats["late_ack" if record.timed_out else "duplicate_ack"] += 1
+            return
+        record.ack = dict(ack)
+        if record.settled:
+            self._finish_mqtt_request(record)
+
+    def _finish_mqtt_request(self, cmd: MqttCmdRecord) -> None:
+        request = self.requests.get(cmd.request_id)
+        if request is None or request.status != "accepted":
+            return
+        status = cmd.ack["status"] if cmd.ack is not None else None
+        if status == "done":
+            request.status, request.reason = "done", None
+        else:
+            # 拒否・失敗・タイムアウト：要求元には failed（タイムアウトは target_offline。#55）
+            request.status = "failed"
+            reason = cmd.ack.get("reason") if cmd.ack is not None else None
+            request.reason = str(reason) if reason else "target_offline"
+        self._respond(request)
 
     def _purge_requests(self, now: datetime) -> None:
         ttl = timedelta(seconds=REQUEST_DEDUP_TTL_S)

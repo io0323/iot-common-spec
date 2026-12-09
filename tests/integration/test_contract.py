@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import json
 from collections import OrderedDict
 from typing import Any
 
@@ -238,6 +239,103 @@ async def test_broken_app_publishes_boot_before_online(broker: BrokerAddress) ->
     print(format_results(list(results.values())))
     assert results["boot_after_online"].status == "failed"
     assert any("より先に来た" in f.message for f in results["boot_after_online"].failures)
+
+
+async def test_broken_app_renews_lease_with_same_request_id(broker: BrokerAddress) -> None:
+    """v0.2.7 #59：リースの更新に、応答を受けた request_id を使い回す。"""
+
+    def tweak(sim: Simulation) -> None:
+        app: App01 = _device(sim, "app-01")
+
+        def renew(now: Any) -> None:
+            for hold in app.holds:
+                if hold.next_at <= now < hold.until:
+                    app._transmit(app.requests[hold.request_ids[0]])  # 新しい request_id を作らない
+                    while hold.next_at <= now:
+                        hold.next_at += hold.interval
+
+        app._renew = renew  # type: ignore[method-assign]
+
+    results = _by_name(
+        await run_contract(
+            "app-01",
+            broker,
+            standin_target("app-01", tweak),
+            only=["lease_renewal"],
+            options={"duration_s": 20},
+        )
+    )
+    print(format_results(list(results.values())))
+    assert results["lease_renewal"].status == "failed"
+    assert any("応答を受けた request_id" in f.message for f in results["lease_renewal"].failures)
+
+
+async def test_broken_gw_sends_cmd_without_expires_at(broker: BrokerAddress) -> None:
+    """v0.2.7 #60：再送の cmd に expires_at を付けない。"""
+
+    def tweak(sim: Simulation) -> None:
+        gw: Gw01Lite = _device(sim, "gw-01")
+        original = gw._send_mqtt_cmd
+
+        def send(request: Any, now: Any) -> Any:
+            record = original(request, now)
+            record.payload.pop("expires_at", None)  # 再送の cmd から expires_at が消える
+            return record
+
+        gw._send_mqtt_cmd = send  # type: ignore[method-assign]
+
+    results = _by_name(
+        await run_contract("gw-01", broker, standin_target("gw-01", tweak), only=["cmd_expires_at"])
+    )
+    print(format_results(list(results.values())))
+    assert results["cmd_expires_at"].status == "failed"
+    assert any("expires_at がない" in f.message for f in results["cmd_expires_at"].failures)
+
+
+async def test_broken_gw_returns_failed_before_expires_at(
+    broker: BrokerAddress, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """v0.2.7 #60：再送を使い切った時点（8秒）で failed を返す（v0.2.6 までの動き）。"""
+    import iotspec.sim.devices.gw_01_lite as gw_module
+
+    monkeypatch.setattr(gw_module, "CMD_TIMED_OUT_AFTER_S", 8)
+
+    def tweak(sim: Simulation) -> None:
+        assert isinstance(_device(sim, "gw-01"), Gw01Lite)
+
+    results = _by_name(
+        await run_contract("gw-01", broker, standin_target("gw-01", tweak), only=["cmd_expires_at"])
+    )
+    print(format_results(list(results.values())))
+    assert results["cmd_expires_at"].status == "failed"
+    assert any("expires_at＋余裕より前" in f.message for f in results["cmd_expires_at"].failures)
+
+
+async def test_broken_mcu_cpp_executes_expired_cmd(broker: BrokerAddress) -> None:
+    """v0.2.7 #60：expires_at を見ずに実行する。"""
+
+    def tweak(sim: Simulation) -> None:
+        device: McuCpp01 = _device(sim, "mcu-cpp-01")
+        original = device.handle_message
+
+        def handle(topic: str, payload: bytes) -> None:
+            message = json.loads(payload)
+            if isinstance(message.get("payload"), dict):
+                message["payload"].pop("expires_at", None)
+            original(topic, json.dumps(message).encode())
+
+        device.handle_message = handle  # type: ignore[method-assign]
+
+    results = _by_name(
+        await run_contract(
+            "mcu-cpp-01", broker, standin_target("mcu-cpp-01", tweak), only=["expired_cmd"]
+        )
+    )
+    print(format_results(list(results.values())))
+    assert results["expired_cmd"].status == "failed"
+    failures = results["expired_cmd"].failures
+    assert any("rejected（expired）で弾かない" in f.message for f in failures)
+    assert any("期限切れの cmd を実行した" in f.message for f in failures)
 
 
 async def test_mcu_c_01_contract_needs_no_broker() -> None:

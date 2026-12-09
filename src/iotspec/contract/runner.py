@@ -82,7 +82,13 @@ def _device(role: str, ctx: ContractContext) -> dict[str, Any]:
             "signals": {"temp_board": {"kind": "constant", "value": 25.0}},
         }
     if role == "gw-01":
-        return {"device_id": role, "type": "gw_01_lite", "uart_path": ctx.uart_peer_path}
+        return {
+            "device_id": role,
+            "type": "gw_01_lite",
+            "uart_path": ctx.uart_peer_path,
+            # MQTT のデバイス宛ての request は cmd に変えて送る（v0.2.7 #60 の検査のため）
+            "request_rules": [{"target": "mcu-cpp-01", "result": "cmd"}],
+        }
     return {
         "device_id": role,
         "type": "app_01",
@@ -104,6 +110,16 @@ def _device(role: str, ctx: ContractContext) -> dict[str, Any]:
                 "lease_s": 600,
             },
             {"at_s": 5, "kind": "manual", "target": "mcu-cpp-01", "op": "get_status"},
+            {
+                # リースの更新：lease_s/3（3秒）ごとに新しい request_id で（v0.2.7 #59）
+                "at_s": 7,
+                "kind": "manual",
+                "target": "mcu-cpp-01",
+                "op": "set_actuator",
+                "args": {"id": "pump", "level": 500},
+                "lease_s": 9,
+                "hold_s": 12,
+            },
         ],
     }
 
