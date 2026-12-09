@@ -13,10 +13,10 @@
 
 ```sh
 # uv のプロジェクトに依存として追加する（Python で書く作品04など）
-uv add "iotspec @ git+https://github.com/io0323/iot-common-spec@v0.2.6"
+uv add "iotspec @ git+https://github.com/io0323/iot-common-spec@v0.2.7"
 
 # コマンドだけを入れる（C・C++ の作品01〜03など）
-uv tool install "iotspec @ git+https://github.com/io0323/iot-common-spec@v0.2.6"
+uv tool install "iotspec @ git+https://github.com/io0323/iot-common-spec@v0.2.7"
 iotspec-contract --help
 ```
 
@@ -91,6 +91,7 @@ CMD は作品01の復号のテストに使えます）。ゴールデンは `iot
 | `ack` | set_actuator に同じ cmd_id の cmd/ack（done、applied 付き）が2秒以内に返る |
 | `lease_expiry` | リースが切れると、その出力の owner が上位の priority から local（または none）に戻る |
 | `duplicate_cmd_id` | 重複した cmd_id には前回の ack を返し、指令を実行し直さない |
+| `expired_cmd` | expires_at を過ぎて届いた cmd は rejected（expired）で弾き、実行しない。期限内（expires_at 付き）の cmd は done（v0.2.7 #60） |
 | `limited_applied` | 連続運転の上限（max_on_s）を超える lease_s の指令の ack に limited: true と applied |
 | `set_param_unknown_op` | set_param には rejected（unknown_op） |
 | `lwt` | 接続が切れると LWT の offline の state（retain）が発行され、seq の判定で破棄されない（`--target-cmd` が必要） |
@@ -112,6 +113,7 @@ iotspec-contract --role mcu-cpp-01 --target-cmd "./build/host/mcu_cpp_01 --broke
 | `startup_heartbeat_get_status` | 起動後、最初の CMD より前に HEARTBEAT を送り、最初の CMD は GET_STATUS（v0.2.6 #56・#57。`--target-cmd` が必要） |
 | `uart_cmd_limits` | 作品01への CMD は毎秒1件（再送を含む）・未完了4件まで、ACK が2秒来なければ同じ cmd_ref で最大3回再送 |
 | `request_ack` | request に accepted（cmd_id 付き）→ done を返し、同じ request_id の再送には現在の状態を返す |
+| `cmd_expires_at` | mcu-cpp-01 宛ての request（契約テストが mcu-cpp-01 の役で online の state を出し、cmd には答えない）で、cmd に expires_at（最初の送信＋10秒、再送も同じ値）を付け、failed（target_offline）を返すのが expires_at＋2秒の後（v0.2.7 #60） |
 | `bridged_offline_state` | UART デバイスが3秒途絶えると、そのデバイス名義の offline の state を bridged_by 付き・retain で発行する |
 | `uart_recovery_get_status` | offline にした UART デバイスから有効なフレームが戻ると GET_STATUS で STATE を求め、STATE を受けるまでは offline のまま（同じ起動の TELEMETRY は変換する）。STATE で online の state（bridged_by 付き）→ DEVICE_ONLINE（v0.2.6 #56。`bridged_offline_state` のあとに行う） |
 | 共通 | `schema`・`seq_and_boot_id`・`publish_rate`・`boot_after_online`（UART 由来の電文の seq は欠番を残すので単調増加で判定） |
@@ -125,12 +127,15 @@ iotspec-contract --role gw-01 --target-cmd "./build/gw01 --uart {uart} --broker 
 相手役は作品03（gw-01 の名義で request/ack を返す）。相手役は**最初に届いた request_id にだけわざと応答せず**、
 再送を確かめます。ほかには accepted → done を返します。対象は観測の時間（既定30秒）のうちに、
 **手動操作の request を2件以上と、スケジュール実行の request を1件以上**送るように設定してください。
+リースの更新（v0.2.7 #59）を確かめるには、lease_s 付きの set_actuator を lease_s/3 ごとに**新しい request_id** で
+送り直す操作を1つ含めてください（観測しなければ `lease_renewal` は省略になります）。
 
 | チェック | 内容 |
 |---|---|
 | `request_schema` | request が Schema に適合し、手動とスケジュール実行の両方が観測できる |
 | `retransmission` | 応答がなければ同じ request_id・同じ内容で5秒ごとに最大3回再送して止まる |
 | `schedule_request_id` | スケジュール実行の request_id が `schedule_request_id(schedule.id, planned_at)` と一致する |
+| `lease_renewal` | request のリースを lease_s/3 ごとに新しい request_id で更新する。応答を受けた request_id を更新に使い回さない（v0.2.7 #59） |
 | `ack_tracking` | request/ack を受けたあとは、その request_id を再送しない |
 | 共通 | `schema`・`seq_and_boot_id`・`publish_rate`・`boot_after_online` |
 
@@ -179,7 +184,7 @@ jobs:
           iot-common-spec/deploy/mosquitto/gen_passwd.sh
           docker compose -f iot-common-spec/docker-compose.yml up -d mosquitto
       - name: 契約テストキット
-        run: uv tool install "iotspec @ git+https://github.com/io0323/iot-common-spec@v0.2.6"
+        run: uv tool install "iotspec @ git+https://github.com/io0323/iot-common-spec@v0.2.7"
       - name: 対象をビルド
         run: make host            # 作品ごとに読み替える
       - name: 契約テスト

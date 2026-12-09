@@ -1,5 +1,65 @@
 # Changelog
 
+## v0.2.7（2026-12-10）
+
+結合テスト（`io0323/iot-system-integration`）の P3 で見つかった2件を決めました（CR-1〜3。
+[docs/open-questions.md](docs/open-questions.md) #59〜#64、結合テストの open-questions #7・#8、作品03 の open-questions #23）。
+**トピックのメジャー版は `v1` のまま**で、電文の Schema・UART・ゴールデン（35件）は変えていません（`expires_at` はもとから任意の項目）。
+v0.2.6 の電文は v0.2.7 でもすべて通ります。変わるのは、リースの更新の担い手と、指令の期限と失敗の時刻です。
+
+### 決定（#59：request から作ったリースの更新、CR-1）
+
+- request から作ったリースは、要求元（作品04）が lease_s/3 ごとに**新しい request_id** の request を送り直して更新する。
+  作品03 はそれを新しい cmd_id の cmd にし、request のリースを自分では更新しない（作品03 #23 と同じ）
+- 同じ request_id の送り直しは、作品03 が重複として現在の状態を返すだけで更新にならない（1時間の重複排除）
+- スケジュール実行の送り直しは、送り直す時刻を planned_at にした新しい予定実行として作る（request_id は決定的なまま）
+- 「03 は lease_s/3 ごとに新しい cmd_id で送り直す」は、作品03 自身のルールの hold にだけ掛かる
+- 理由：リースは上位が落ちたら制御を手放すための仕組みで、作品03 が作品04 の代わりに更新すると、作品04 が落ちても制御が残る
+- spec.md 第4章「リース」
+
+### 決定（#60〜#63：指令の期限と、失敗と返したあとの実行、CR-2）
+
+- 作品03 は MQTT のデバイスへの cmd に `expires_at`＝**最初の送信＋10秒**（再送の最大時間8秒＋余裕2秒）を付ける。再送も同じ値
+- デバイスは `expires_at` を過ぎて届いた cmd を `rejected`（`expired`）で弾き、実行しない（第3章のとおり）
+- 作品03 は ack が来ないまま **`expires_at`＋2秒（最初の送信＋12秒）** を過ぎてから TIMED_OUT とし、要求元に `failed`（`target_offline`）。
+  それまでに届いた ack は使う
+- a. 時計（#61）：cmd を受けるデバイスは時刻を同期してから MQTT に接続し、一度同期したら以後も同期済みとして扱う（作品02 の現行の動き）。
+  余裕の2秒は時計のずれと配送の時間に当てる（作品02 の NTP サーバーは作品03）
+- b. `failed` の意味（#62）：「期限までに実行を確認できなかった」。実際の状態は telemetry（`actuators[].level`・`owner`）で確かめる
+- c. UART（#63）：同じ規則は当てない。中継のバッファがなく、作品01 は止まると IWDG で約0.5秒（最大約0.94秒）のうちに再起動するので、
+  再送の時間を超えて CMD が残らない。UART の TIMED_OUT（最初の送信＋8秒）は変えない
+- 定数：`CMD_EXPIRY_MARGIN_S`（2）・`CMD_EXPIRES_AFTER_S`（10）・`CMD_TIMED_OUT_AFTER_S`（12）
+- spec.md 第3章・第4章（新しい節「指令の期限と、失敗と返したあとの実行」と「区間ごとの約束」の表）
+
+### 決定（#64：契約キット、CR-3）
+
+- app-01：`lease_renewal`（lease_s/3 ごとに新しい request_id で更新する。更新を観測しなければ省略）
+- gw-01：`cmd_expires_at`（キットが mcu-cpp-01 の役で ack を返さず、cmd の expires_at と failed の時刻を確かめる）
+- mcu-cpp-01：`expired_cmd`（期限切れの cmd を rejected（expired）で弾いて実行しない。期限内の cmd は done）
+- 代役：app_01 にシナリオの `hold_s`（その間リースを更新する）、gw_01_lite に request_rules の result `cmd`
+  （MQTT のデバイスに expires_at 付きの cmd を送り、上の時刻で TIMED_OUT。キットの自己テストの代役で使う）。scenario.schema.json に2項目
+- 自己テスト：壊した代役（応答を受けた request_id で更新する、再送の cmd に expires_at がない、8秒で failed を返す、
+  expires_at を見ずに実行する）がそれぞれ不合格になることを確かめる
+
+### そのほか
+
+- spec.md 第4章の「作品04が再起動して同じ予定を送り直して。03が…」の脱字を直した
+- README・docs/contract-tests.md の取り込みの例を `@v0.2.7` に
+
+### 各作品への影響
+
+- 作品01：なし（UART には expires_at を当てない。#63）
+- 作品02：なし。過ぎた cmd を rejected（expired）で弾く動き（`command_service.cpp`）と、SNTP の同期のあとに MQTT に接続する動き（作品02 の #64・#67）は
+  すでにある。キットの `expired_cmd` が新しく掛かる
+- 作品03：**MQTT のデバイスへの cmd に expires_at（最初の送信＋10秒）を付け、再送も同じ値にする。TIMED_OUT を最初の送信＋12秒に遅らせ、
+  それまでに届いた ack を使う**。request のリースは更新しない（今のまま、#23）。キットの `cmd_expires_at` が新しく掛かる
+- 作品04：**設計への影響がある**。
+  - リースを保ちたい操作（手動の「つけっぱなし」やスケジュールの区間など）は、lease_s/3 ごとに新しい request_id の request を送り直す。
+    やめるときは送り直しをやめる（リースは期限で切れる）か、release の request を送る。作品04 が落ちれば更新が止まり、制御は自然に手放される
+  - スケジュール実行の送り直しは、送り直す時刻を planned_at にした決定的な request_id で作る（再起動しても重複として弾かれる）
+  - `failed` は「期限までに確認できなかった」と表示し、「実行されなかった」とは言わない。telemetry の出力（level・owner）を並べて見せる
+  - キットの `lease_renewal` が新しく掛かる（観測の時間のうちに更新を1つ含めると確かめられる）
+
 ## v0.2.6（2026-12-06）
 
 結合テスト（`io0323/iot-system-integration`）で見つかった UART の仕様の空白を埋めました（CR-1〜5。

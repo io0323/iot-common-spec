@@ -6,6 +6,9 @@
 スケジュール実行の request を1件以上送るように設定しておく（docs/contract-tests.md）。
 相手役は最初に届いた request_id にだけわざと応答せず（再送の確認用）、
 ほかには accepted → done を返す。
+
+リースの更新（v0.2.7 #59）を確かめるには、観測の時間のうちに、lease_s 付きの set_actuator を
+lease_s/3 ごとに新しい request_id で送り直す request を1つ含める（なければ lease_renewal は省略）。
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ from iotspec.constants import (
     DEVICE_GW_01,
     KIND_REQUEST,
     KIND_REQUEST_ACK,
+    LEASE_RENEW_DIVISOR,
     REQUEST_MAX_RETRIES,
     REQUEST_RESPONSE_TIMEOUT_S,
 )
@@ -36,6 +40,8 @@ DEFAULT_DURATION_S = 30.0
 DONE_AFTER_S = 1.0
 ACK_GRACE_S = 0.5
 _TIMING_TOLERANCE_S = 0.5
+RENEW_TOLERANCE_S = 1.5
+"""リースの更新の間隔（lease_s/3）の許容。対象の周期処理の粒度（1秒）を見込む。"""
 
 
 class Gateway:
@@ -210,6 +216,64 @@ async def schedule_id(ctx: ContractContext, c: Checker) -> None:
             expected=expected,
             actual=p["request_id"],
         )
+
+
+def _content(o: Observed) -> str:
+    """送り直しを同じ操作として束ねる鍵（request_id・planned_at は除く）。"""
+    p = dict((o.message or {}).get("payload", {}))
+    p.pop("request_id", None)
+    schedule = p.pop("schedule", None)
+    if isinstance(schedule, dict):
+        p["schedule_id"] = schedule.get("id")
+    return json.dumps(p, sort_keys=True)
+
+
+@check(
+    ROLE,
+    "lease_renewal",
+    "request から作ったリースを、lease_s/3 ごとに新しい request_id の request で更新する"
+    "（v0.2.7 #59。更新を観測しなければ省略）",
+    order=35,
+)
+async def lease_renewal(ctx: ContractContext, c: Checker) -> None:
+    gateway = await observe(ctx)
+    series: dict[str, list[Observed]] = {}
+    for o in requests(ctx):
+        p = (o.message or {}).get("payload", {})
+        if p.get("op") == "set_actuator" and "lease_s" in p:
+            series.setdefault(_content(o), []).append(o)
+    checked = 0
+    for sends in series.values():
+        first_sends: dict[str, Observed] = {}
+        for o in sends:
+            assert o.message is not None
+            request_id = str(o.message["payload"]["request_id"])
+            acked = gateway.acked_at.get(request_id)
+            if request_id in first_sends and acked is not None and o.at > acked + ACK_GRACE_S:
+                c.fail(
+                    "応答を受けた request_id でリースを更新しようとした（同じ request_id は"
+                    "重複として前の結果が返るだけで、更新にならない）",
+                    ref=o.ref(),
+                    expected="新しい request_id",
+                )
+            first_sends.setdefault(request_id, o)
+        renewals = list(first_sends.values())
+        if len(renewals) < 2:
+            continue
+        checked += 1
+        lease_s = float(renewals[0].message["payload"]["lease_s"])  # type: ignore[index]
+        interval = lease_s / LEASE_RENEW_DIVISOR
+        for a, b in itertools.pairwise(renewals):
+            gap = b.at - a.at
+            c.expect(
+                abs(gap - interval) <= RENEW_TOLERANCE_S,
+                "リースの更新の間隔が lease_s/3 でない",
+                ref=b.ref(),
+                expected=f"{interval:g}秒（±{RENEW_TOLERANCE_S:g}）",
+                actual=f"{gap:.2f}秒",
+            )
+    if checked == 0 and not c.failures:
+        raise Skip("リースの更新（新しい request_id での送り直し）を観測しなかった")
 
 
 @check(ROLE, "ack_tracking", "request/ack を受けたあとは、その request_id を再送しない", order=40)

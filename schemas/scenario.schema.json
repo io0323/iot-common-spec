@@ -485,11 +485,13 @@
           "$ref": "common.schema.json#/$defs/actuator_id"
         },
         "result": {
+          "description": "cmd：MQTT のデバイス宛ての request を cmd（expires_at 付き）に変えて送り、cmd/ack で最終結果を返す（v0.2.7 #60）。target を指定する",
           "enum": [
             "done",
             "failed",
             "rejected",
-            "no_response"
+            "no_response",
+            "cmd"
           ]
         },
         "reason": {
@@ -552,6 +554,11 @@
         },
         "lease_s": {
           "$ref": "common.schema.json#/$defs/lease_s"
+        },
+        "hold_s": {
+          "description": "この秒数のあいだ lease_s/3 ごとに新しい request_id で送り直してリースを更新する（v0.2.7 #59）",
+          "type": "number",
+          "exclusiveMinimum": 0
         },
         "schedule_id": {
           "description": "kind: schedule のとき必須。planned_at は送る時刻",

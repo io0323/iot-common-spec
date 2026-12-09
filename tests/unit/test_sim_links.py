@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from iotspec import constants as c
-from iotspec.clock import VirtualClock, format_ts
+from iotspec.clock import VirtualClock, format_ts, parse_ts
 from iotspec.ids import schedule_request_id
 from iotspec.profile import load_profile
 from iotspec.schema import validate
@@ -1079,3 +1079,159 @@ def test_gw_and_app_publish_boot_once_after_online_state() -> None:
         boot = out[1].message
         assert boot["payload"]["detail"]["reset_reason"] == "power_on"  # type: ignore[index]
         assert validate(boot) == []
+
+
+# ---------------------------------------------------------------- v0.2.7（#59・#60）
+
+
+def _requests_sent(app: App01) -> list[dict[str, Any]]:
+    return [o.message["payload"] for o in app.drain() if o.kind == c.KIND_REQUEST]  # type: ignore[misc]
+
+
+def _first_sends(sent: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """応答がないときの再送（同じ request_id）を除いた、request_id ごとの最初の送信。"""
+    seen: dict[str, dict[str, Any]] = {}
+    for p in sent:
+        seen.setdefault(p["request_id"], p)
+    return list(seen.values())
+
+
+def test_app_renews_lease_with_new_request_id_every_third() -> None:
+    """#59：hold_s の間、lease_s/3 ごとに新しい request_id で送り直し、過ぎたらやめる。"""
+    clock = VirtualClock(T0)
+    app = App01(load_profile(c.DEVICE_APP_01), clock, site=c.DEFAULT_SITE)
+    spec = {
+        "kind": "manual",
+        "target": "mcu-cpp-01",
+        "op": "set_actuator",
+        "args": {"id": "fan_main", "level": 500},
+        "lease_s": 9,
+        "hold_s": 20,
+    }
+    app.request(spec)
+    sent = _requests_sent(app)
+    for _ in range(30):
+        clock.advance(1)
+        app.tick()
+        sent += _requests_sent(app)
+    sent = _first_sends(sent)
+    assert len(sent) == 7  # 0・3・6・…・18秒（20秒で止める）
+    assert all(p["args"] == {"id": "fan_main", "level": 500} and p["lease_s"] == 9 for p in sent)
+    assert app.stats["lease_renewed"] == 6
+
+
+def test_app_renews_schedule_lease_as_new_planned_execution() -> None:
+    """#59：スケジュール実行の送り直しは、送り直す時刻を planned_at にした決定的な request_id。"""
+    clock = VirtualClock(T0)
+    app = App01(load_profile(c.DEVICE_APP_01), clock, site=c.DEFAULT_SITE)
+    app.request(
+        {
+            "kind": "schedule",
+            "schedule_id": 7,
+            "target": "mcu-cpp-01",
+            "op": "set_actuator",
+            "args": {"id": "led_grow", "level": 300},
+            "lease_s": 30,
+            "hold_s": 25,
+        }
+    )
+    sent = _requests_sent(app)
+    for _ in range(30):
+        clock.advance(1)
+        app.tick()
+        sent += _requests_sent(app)
+    sent = _first_sends(sent)
+    assert [p["schedule"]["planned_at"] for p in sent] == [
+        format_ts(T0 + timedelta(seconds=s)) for s in (0, 10, 20)
+    ]
+    for p in sent:
+        planned = p["schedule"]
+        assert p["request_id"] == schedule_request_id(
+            planned["id"], parse_ts(planned["planned_at"])
+        )
+
+
+def _gw_mqtt() -> tuple[Gw01Lite, VirtualClock, App01]:
+    gw, clock = _gw(request_rules=[{"target": "mcu-cpp-01", "result": "cmd"}])
+    app = App01(load_profile(c.DEVICE_APP_01), clock, site=c.DEFAULT_SITE)
+    return gw, clock, app
+
+
+def _gw_cmds(gw: Gw01Lite) -> list[dict[str, Any]]:
+    return [o.message for o in gw.drain() if o.kind == c.KIND_CMD]  # type: ignore[misc]
+
+
+def _ack_message(cmd_id: str, status: str = "done") -> bytes:
+    import json
+
+    from iotspec.envelope import EnvelopeBuilder, SeqCounter
+
+    builder = EnvelopeBuilder(c.DEVICE_MCU_CPP_01, VirtualClock(T0), SeqCounter())
+    payload = {"cmd_id": cmd_id, "status": status, "limited": False, "reason": None}
+    if status == "done":
+        payload["applied"] = {"level": 500}
+    return json.dumps(builder.build(c.KIND_CMD_ACK, payload).to_dict()).encode()
+
+
+def test_gw_mqtt_cmd_has_expires_at_and_times_out_after_it() -> None:
+    """#60：cmd に expires_at（最初の送信＋10秒）を付け、再送も同じ値。
+
+    failed は expires_at＋余裕の後。
+    """
+    gw, clock, app = _gw_mqtt()
+    app.request(
+        {
+            "kind": "manual",
+            "target": "mcu-cpp-01",
+            "op": "set_actuator",
+            "args": {"id": "fan_main", "level": 500},
+        }
+    )
+    (req,) = [o for o in app.drain() if o.kind == c.KIND_REQUEST]
+    gw.handle_message(req.topic, req.payload())
+    cmds = _gw_cmds(gw)
+    acks: list[str] = []
+    for _ in range(c.CMD_TIMED_OUT_AFTER_S):
+        clock.advance(1)
+        gw.tick()
+        out = gw.drain()
+        cmds += [o.message for o in out if o.kind == c.KIND_CMD]  # type: ignore[misc]
+        acks += [
+            f"{clock.now() - T0}:{o.message['payload']['status']}"  # type: ignore[index]
+            for o in out
+            if o.kind == c.KIND_REQUEST_ACK
+        ]
+    assert len(cmds) == 1 + c.CMD_MAX_RETRIES
+    assert all(validate(m) == [] for m in cmds)
+    assert len({m["payload"]["cmd_id"] for m in cmds}) == 1
+    assert len({m["seq"] for m in cmds}) == len(cmds)  # エンベロープは新しく作る
+    expires = {m["payload"]["expires_at"] for m in cmds}
+    assert expires == {format_ts(T0 + timedelta(seconds=c.CMD_EXPIRES_AFTER_S))}
+    assert acks == [f"{timedelta(seconds=c.CMD_TIMED_OUT_AFTER_S)}:failed"]
+    assert gw.requests[req.message["payload"]["request_id"]].reason == "target_offline"  # type: ignore[index]
+
+
+def test_gw_mqtt_cmd_uses_ack_that_arrives_before_timed_out() -> None:
+    """#60：再送を使い切ったあとでも、expires_at＋余裕までに届いた ack は使う（done）。"""
+    gw, clock, app = _gw_mqtt()
+    app.request(
+        {
+            "kind": "manual",
+            "target": "mcu-cpp-01",
+            "op": "set_actuator",
+            "args": {"id": "fan_main", "level": 500},
+        }
+    )
+    (req,) = [o for o in app.drain() if o.kind == c.KIND_REQUEST]
+    gw.handle_message(req.topic, req.payload())
+    (cmd,) = _gw_cmds(gw)
+    clock.advance(c.CMD_TIMED_OUT_AFTER_S - 1)
+    gw.tick()
+    ack_topic = gw.topic(c.KIND_CMD_ACK, c.DEVICE_MCU_CPP_01)
+    assert ack_topic in gw.subscriptions()
+    gw.handle_message(ack_topic, _ack_message(cmd["payload"]["cmd_id"]))
+    statuses = [o.message["payload"]["status"] for o in gw.drain() if o.kind == c.KIND_REQUEST_ACK]  # type: ignore[index]
+    assert statuses == ["done"]
+    clock.advance(5)
+    gw.tick()
+    assert [o for o in gw.drain() if o.kind == c.KIND_REQUEST_ACK] == []
