@@ -1,6 +1,6 @@
-# 共通仕様 v0.2（iot-common-spec v0.2.7）：作品01〜04 の通信・データ仕様
+# 共通仕様 v0.2（iot-common-spec v0.2.8）：作品01〜04 の通信・データ仕様
 
-2026-11-20 · @io（v0.2.2・v0.2.3：2026-11-26、v0.2.4：2026-12-02、v0.2.5：2026-12-04、v0.2.6：2026-12-06、v0.2.7：2026-12-10）
+2026-11-20 · @io（v0.2.2・v0.2.3：2026-11-26、v0.2.4：2026-12-02、v0.2.5：2026-12-04、v0.2.6：2026-12-06、v0.2.7：2026-12-10、v0.2.8：2026-12-11）
 
 ## 1. 目的・適用範囲・版の方針
 
@@ -257,13 +257,17 @@ gw-01（作品03）は、計測値の代わりに次の2種類の telemetry を�
 | 古い値（stale） | 受信側 | 最終更新から `period_ms` の3倍を超えた | 判定に使わない。その値に依存するルールは「不明」として新しい指令を出さず、リースの更新も止める | 最新値カードに「更新停止」を表示 |
 | 欠損 | 受信側 | 同じ `boot_id` 内での `seq` の飛び | 影響なし（最新値で判定） | 欠損件数を集約に残し、グラフでは欠損区間を線でつながない |
 | 重複 | 受信側 | 同じ（`device_id`, `boot_id`, kind, `seq`）。発信元・kindごとに直近1,024個の `seq` を記憶する。`msg_id` はログの追跡用で、重複判定には使わない | 2通目以降を破棄 | 2通目以降を破棄 |
-| 時刻ずれ | 受信側 | `ts_source: device` で、受信時刻との差が±5分超 | `ts` を受信時刻に置き換え `ts_source: gateway` とする。`CLOCK_SKEW` イベントを発行（同一デバイス1時間1回まで） | 置き換え後の時刻で保存し、元の `ts` も記録 |
+| 時刻ずれ | 受信側 | `ts_source: device` で、受信時刻との差が±5分超 | `ts` を受信時刻に置き換え `ts_source: gateway` とする。03は `CLOCK_SKEW` イベントを `gw-01` 名義で発行（同一デバイス1時間1回まで） | 置き換え後の時刻で保存し、元の `ts` も記録。`CLOCK_SKEW` は発行せず、自分の記録と `/health` に残す（v0.2.8） |
 | 遅延到着 | 受信側 | `ts` が受信時刻より過去で、差が周期の3倍超（5分以内） | 最新値を更新しない（より新しい値を上書きしない） | 時系列としては保存する |
 | 値の形式不正 | 受信側 | JSON Schema違反、未知の単位 | 破棄してカウント | 破棄してカウント |
 
 `bridged_by` を持つstate（作品03がUARTデバイスの代わりに発行したもの）について、受信側は `bridged_by` のデバイスがofflineなら、配下のデバイスも状態不明として扱う（v0.2.1で明記）。
 
 `status: offline` のstate（LWTと正常終了時のoffline、作品03が代わりに発行するUARTデバイスのoffline）は、接続時に登録するので `seq` のカウンタを進めず、登録時点の値（次に使う `seq`）を入れる。受信側はこの電文を重複・欠損・遅延の判定から外して必ず受け入れ、`seq` の記憶にも加えない（v0.2.1で明記）。
+
+時刻ずれの `CLOCK_SKEW` を MQTT に発行するのは03だけとする。03は受け取った他の機器の電文（MQTT で直接送るデバイスの電文）について判定する。04も時刻ずれを判定してよいが、MQTT には出さず、自分の記録と `/health` に残す。理由：発行元を一つにして、同じ時刻ずれのイベントが2件出ないようにする。また、他の機器についてのイベントを `app-01` 名義で出すと、誰が検知したかが紛らわしい（v0.2.8）。
+
+`gw-01` 自身の時刻ずれは、03には判定できない（受信時刻を測る時計そのものがずれている）。これは04が `gw-01` の電文について判定し、04の記録と画面（`/health`）で見えるようにする（v0.2.8）。
 
 破棄や置き換えの件数は、各作品とも状態として公開する（03は `gw-01` のtelemetry、04は `/health`）。
 
@@ -297,7 +301,7 @@ gw-01（作品03）は、計測値の代わりに次の2種類の telemetry を�
 | `SYSTEM_MODE_CHANGED` | 遷移先で決める：NORMAL は info、ALERT は warning、EMERGENCY は critical（v0.2.3） | 03 | NORMAL／ALERT／EMERGENCYの切替。`detail` は `{from, to, reason}`（`from`・`to` は NORMAL・ALERT・EMERGENCY。`reason` は文字列で、ルールによる切替は発火したルールの `rule_id`、承認による解除は `"approved_by_request"`（作品04の request）か `"approved_by_gwctl"`、履歴の書き込みによる切替は `"history_write_failed"`・`"history_write_recovered"`（v0.2.4））。EMERGENCY の解除は、条件の回復と作品04（request の set_mode NORMAL。第4章）または gwctl の承認で行う（v0.2.3） | — |
 | `RULE_FIRED` | info〜critical | 03 | ルール発火。`detail` は `{rule_id, message?}`。重大度はルールの notify の level（info・warning・critical）に従い、notify のないルールは info（v0.2.3） | `RULE_CLEARED`（info） |
 | `COMMAND_FAILED` | warning | 03 | 指令が失敗・タイムアウト | — |
-| `CLOCK_SKEW` | warning | 03、04 | 時刻ずれを検出（第5章） | — |
+| `CLOCK_SKEW` | warning | 03 | 受け取った他の機器の電文で時刻ずれを検出（第5章）。04は発行しない（v0.2.8） | — |
 | `DATA_DROPPED` | warning | 03、04 | キュー満杯等でデータを破棄（件数を `detail` に） | — |
 | `HOST_RESOURCE_HIGH` | warning／critical | 03 | Raspberry Piの温度・メモリ・ストレージのしきい値超過。`detail` は `{channel, value, threshold}`（自己監視のチャネル名・値・超えたしきい値。しきい値そのものは作品03の設定。v0.2.3） | `HOST_RESOURCE_NORMAL` |
 

@@ -9,6 +9,10 @@
 
 リースの更新（v0.2.7 #59）を確かめるには、観測の時間のうちに、lease_s 付きの set_actuator を
 lease_s/3 ごとに新しい request_id で送り直す request を1つ含める（なければ lease_renewal は省略）。
+
+CLOCK_SKEW を MQTT に出すのは 03 だけ（v0.2.8 #65）。no_clock_skew_event は、観測の時間のあとに
+mcu-cpp-01 名義で時刻のずれた telemetry（と online の state）を送り、対象が CLOCK_SKEW を
+発行しないことを確かめる。対象の記録と /health に残すのはかまわない。
 """
 
 from __future__ import annotations
@@ -17,15 +21,21 @@ import asyncio
 import itertools
 import json
 import time
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import aiomqtt
 
-from iotspec.clock import SystemClock, parse_ts
+from iotspec.clock import SystemClock, format_ts, parse_ts
 from iotspec.constants import (
+    CLOCK_SKEW_THRESHOLD_S,
     DEVICE_GW_01,
+    DEVICE_MCU_CPP_01,
+    KIND_EVENT,
     KIND_REQUEST,
     KIND_REQUEST_ACK,
+    KIND_STATE,
+    KIND_TELEMETRY,
     LEASE_RENEW_DIVISOR,
     REQUEST_MAX_RETRIES,
     REQUEST_RESPONSE_TIMEOUT_S,
@@ -42,6 +52,18 @@ ACK_GRACE_S = 0.5
 _TIMING_TOLERANCE_S = 0.5
 RENEW_TOLERANCE_S = 1.5
 """リースの更新の間隔（lease_s/3）の許容。対象の周期処理の粒度（1秒）を見込む。"""
+SKEW_OFFSET_S = CLOCK_SKEW_THRESHOLD_S + 5 * 60
+"""no_clock_skew_event で送る telemetry の ts のずれ（しきい値の5分を十分に超える10分）。"""
+SKEW_WAIT_S = 5.0
+"""時刻のずれた telemetry を送ってから、CLOCK_SKEW が出ないことを見届ける時間。"""
+_SKEW_STATE = {
+    "status": "online",
+    "mode": "auto",
+    "channels": [{"channel": "temp_air", "unit": "degC", "period_ms": 2000}],
+    "actuators": [],
+    "fw_version": "contract",
+}
+"""相手役の mcu-cpp-01 が発行する online の state。"""
 
 
 class Gateway:
@@ -296,4 +318,47 @@ async def ack_tracking(ctx: ContractContext, c: Checker) -> None:
     c.expect(
         answered > 0,
         "応答した request がない（手動操作の request を2件以上送るよう対象を設定する）",
+    )
+
+
+@check(
+    ROLE,
+    "no_clock_skew_event",
+    "他の機器の時刻ずれを検知しても CLOCK_SKEW を MQTT に発行しない（発行は 03 だけ。v0.2.8 #65）",
+    order=50,
+)
+async def no_clock_skew_event(ctx: ContractContext, c: Checker) -> None:
+    await observe(ctx)
+    await ctx.publish_as(DEVICE_MCU_CPP_01, KIND_STATE, _SKEW_STATE, topic_device=DEVICE_MCU_CPP_01)
+    skewed_ts = datetime.now(UTC) - timedelta(seconds=SKEW_OFFSET_S)
+    for value in (21.5, 21.6):
+        message = (
+            ctx.builder(DEVICE_MCU_CPP_01)
+            .build(
+                KIND_TELEMETRY,
+                {
+                    "readings": [
+                        {"channel": "temp_air", "value": value, "unit": "degC", "quality": "good"}
+                    ]
+                },
+            )
+            .to_dict()
+        )
+        message["ts"] = format_ts(skewed_ts)  # ts_source は device のまま
+        client = await ctx.client(DEVICE_MCU_CPP_01)
+        await client.publish(
+            ctx.topic(DEVICE_MCU_CPP_01, KIND_TELEMETRY), json.dumps(message), qos=1
+        )
+    await asyncio.sleep(SKEW_WAIT_S)
+    skews = [
+        o
+        for o in ctx.observer.select(device_id=ctx.device_id, kind=KIND_EVENT)
+        if (o.message or {}).get("payload", {}).get("code") == "CLOCK_SKEW"
+    ]
+    c.expect(
+        not skews,
+        "CLOCK_SKEW を発行した（MQTT に出すのは 03 だけ。04 は自分の記録と /health に残す）",
+        ref=skews[0].ref() if skews else None,
+        expected="発行しない",
+        actual=f"{len(skews)}件",
     )

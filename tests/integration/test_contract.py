@@ -13,10 +13,13 @@ from typing import Any
 
 import pytest
 
-from iotspec.clock import SystemClock
+from iotspec.clock import SystemClock, parse_ts
+from iotspec.constants import KIND_EVENT, KIND_TELEMETRY, QOS_BY_KIND, TOPIC_FORMAT
 from iotspec.contract.core import CheckResult, format_results
 from iotspec.contract.runner import run_contract, standin_target
 from iotspec.ids import new_ulid
+from iotspec.quality import classify_clock_skew
+from iotspec.sim.devices import Outgoing
 from iotspec.sim.devices.app_01 import App01
 from iotspec.sim.devices.gw_01_lite import CmdRecord, Gw01Lite
 from iotspec.sim.devices.mcu_c_01 import McuC01
@@ -268,6 +271,55 @@ async def test_broken_app_renews_lease_with_same_request_id(broker: BrokerAddres
     print(format_results(list(results.values())))
     assert results["lease_renewal"].status == "failed"
     assert any("応答を受けた request_id" in f.message for f in results["lease_renewal"].failures)
+
+
+async def test_broken_app_publishes_clock_skew(broker: BrokerAddress) -> None:
+    """v0.2.8 #65：他の機器の時刻ずれを、app-01 名義の CLOCK_SKEW で MQTT に出す。"""
+
+    def tweak(sim: Simulation) -> None:
+        app: App01 = _device(sim, "app-01")
+        telemetry = TOPIC_FORMAT.format(site=app.site, device_id="+", kind=KIND_TELEMETRY)
+        original_subscriptions = app.subscriptions
+        original_handle = app.handle_message
+
+        def subscriptions() -> list[str]:
+            return [*original_subscriptions(), telemetry]
+
+        def handle_message(topic: str, payload: bytes) -> None:
+            if not topic.endswith("/" + KIND_TELEMETRY):
+                original_handle(topic, payload)
+                return
+            message = json.loads(payload)
+            if classify_clock_skew(parse_ts(message["ts"]), app.clock.now()) == "skew":
+                event = app.builder.build(
+                    KIND_EVENT,
+                    {
+                        "code": "CLOCK_SKEW",
+                        "severity": "warning",
+                        "detail": {"device_id": message["device_id"], "ts": message["ts"]},
+                    },
+                )
+                app.outbox.append(
+                    Outgoing(app.topic(KIND_EVENT), event.to_dict(), QOS_BY_KIND[KIND_EVENT], False)
+                )
+
+        app.subscriptions = subscriptions  # type: ignore[method-assign]
+        app.handle_message = handle_message  # type: ignore[method-assign]
+
+    results = _by_name(
+        await run_contract(
+            "app-01",
+            broker,
+            standin_target("app-01", tweak),
+            only=["no_clock_skew_event"],
+            options={"duration_s": 2},
+        )
+    )
+    print(format_results(list(results.values())))
+    assert results["no_clock_skew_event"].status == "failed"
+    assert any(
+        "CLOCK_SKEW を発行した" in f.message for f in results["no_clock_skew_event"].failures
+    )
 
 
 async def test_broken_gw_sends_cmd_without_expires_at(broker: BrokerAddress) -> None:
