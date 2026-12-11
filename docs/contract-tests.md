@@ -13,10 +13,10 @@
 
 ```sh
 # uv のプロジェクトに依存として追加する（Python で書く作品04など）
-uv add "iotspec @ git+https://github.com/io0323/iot-common-spec@v0.2.7"
+uv add "iotspec @ git+https://github.com/io0323/iot-common-spec@v0.2.8"
 
 # コマンドだけを入れる（C・C++ の作品01〜03など）
-uv tool install "iotspec @ git+https://github.com/io0323/iot-common-spec@v0.2.7"
+uv tool install "iotspec @ git+https://github.com/io0323/iot-common-spec@v0.2.8"
 iotspec-contract --help
 ```
 
@@ -137,6 +137,7 @@ iotspec-contract --role gw-01 --target-cmd "./build/gw01 --uart {uart} --broker 
 | `schedule_request_id` | スケジュール実行の request_id が `schedule_request_id(schedule.id, planned_at)` と一致する |
 | `lease_renewal` | request のリースを lease_s/3 ごとに新しい request_id で更新する。応答を受けた request_id を更新に使い回さない（v0.2.7 #59） |
 | `ack_tracking` | request/ack を受けたあとは、その request_id を再送しない |
+| `no_clock_skew_event` | 観測の時間のあとに、契約テストが mcu-cpp-01 の役で online の state と ts が10分ずれた telemetry を送る。対象（作品04）が CLOCK_SKEW を MQTT に発行しない（発行は 03 だけ。04 は自分の記録と /health に残す。v0.2.8 #65） |
 | 共通 | `schema`・`seq_and_boot_id`・`publish_rate`・`boot_after_online` |
 
 ```sh
@@ -184,7 +185,7 @@ jobs:
           iot-common-spec/deploy/mosquitto/gen_passwd.sh
           docker compose -f iot-common-spec/docker-compose.yml up -d mosquitto
       - name: 契約テストキット
-        run: uv tool install "iotspec @ git+https://github.com/io0323/iot-common-spec@v0.2.7"
+        run: uv tool install "iotspec @ git+https://github.com/io0323/iot-common-spec@v0.2.8"
       - name: 対象をビルド
         run: make host            # 作品ごとに読み替える
       - name: 契約テスト
