@@ -144,6 +144,112 @@
               }
             }
           }
+        },
+        {
+          "description": "CLOCK_SKEW の detail は {device_id, ts}（v0.2.9 #66）。device_id はずれた電文の発信元、ts はその電文の元の ts（受信時刻に置き換える前）",
+          "if": {
+            "required": [
+              "code"
+            ],
+            "properties": {
+              "code": {
+                "const": "CLOCK_SKEW"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "detail"
+            ],
+            "properties": {
+              "detail": {
+                "type": "object",
+                "required": [
+                  "device_id",
+                  "ts"
+                ],
+                "properties": {
+                  "device_id": {
+                    "$ref": "common.schema.json#/$defs/device_id"
+                  },
+                  "ts": {
+                    "$ref": "common.schema.json#/$defs/ts"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "description": "DATA_DROPPED の detail は {source, count}（v0.2.9 #66）。source は捨てた場所の名前（値は列挙しない。作品03 は history、作品04 は db_writer）、count は前回の DATA_DROPPED から捨てた件数",
+          "if": {
+            "required": [
+              "code"
+            ],
+            "properties": {
+              "code": {
+                "const": "DATA_DROPPED"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "detail"
+            ],
+            "properties": {
+              "detail": {
+                "type": "object",
+                "required": [
+                  "source",
+                  "count"
+                ],
+                "properties": {
+                  "source": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "count": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "description": "DEVICE_OFFLINE・DEVICE_ONLINE の detail は {device_id}（v0.2.9 #66）。切れた・戻った機器",
+          "if": {
+            "required": [
+              "code"
+            ],
+            "properties": {
+              "code": {
+                "enum": [
+                  "DEVICE_OFFLINE",
+                  "DEVICE_ONLINE"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "detail"
+            ],
+            "properties": {
+              "detail": {
+                "type": "object",
+                "required": [
+                  "device_id"
+                ],
+                "properties": {
+                  "device_id": {
+                    "$ref": "common.schema.json#/$defs/device_id"
+                  }
+                }
+              }
+            }
+          }
         }
       ]
     },

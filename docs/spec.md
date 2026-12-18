@@ -297,17 +297,19 @@ gw-01（作品03）は、計測値の代わりに次の2種類の telemetry を�
 | `INTERLOCK_ACTIVE` | warning | 01、02 | 安全制限が動作（出力を丸めた、強制停止した）。01はUARTのEVENT code 9・10で送る（v0.2.2） | `INTERLOCK_RELEASED` |
 | `MODE_CHANGED` | info | 02 | 自動／手動／省電力の切替 | — |
 | `UPSTREAM_LOST` | warning | 01、02 | 上位（03）との接続断。自律制御で継続中 | `UPSTREAM_RESTORED` |
-| `DEVICE_OFFLINE` | warning | 03 | デバイスの切断を確定 | `DEVICE_ONLINE` |
+| `DEVICE_OFFLINE` | warning | 03 | デバイスの切断を確定。`detail` は `{device_id}`（切れた機器。`DEVICE_ONLINE` では戻った機器。v0.2.9） | `DEVICE_ONLINE` |
 | `SYSTEM_MODE_CHANGED` | 遷移先で決める：NORMAL は info、ALERT は warning、EMERGENCY は critical（v0.2.3） | 03 | NORMAL／ALERT／EMERGENCYの切替。`detail` は `{from, to, reason}`（`from`・`to` は NORMAL・ALERT・EMERGENCY。`reason` は文字列で、ルールによる切替は発火したルールの `rule_id`、承認による解除は `"approved_by_request"`（作品04の request）か `"approved_by_gwctl"`、履歴の書き込みによる切替は `"history_write_failed"`・`"history_write_recovered"`（v0.2.4））。EMERGENCY の解除は、条件の回復と作品04（request の set_mode NORMAL。第4章）または gwctl の承認で行う（v0.2.3） | — |
 | `RULE_FIRED` | info〜critical | 03 | ルール発火。`detail` は `{rule_id, message?}`。重大度はルールの notify の level（info・warning・critical）に従い、notify のないルールは info（v0.2.3） | `RULE_CLEARED`（info） |
 | `COMMAND_FAILED` | warning | 03 | 指令が失敗・タイムアウト | — |
-| `CLOCK_SKEW` | warning | 03 | 受け取った他の機器の電文で時刻ずれを検出（第5章）。04は発行しない（v0.2.8） | — |
-| `DATA_DROPPED` | warning | 03、04 | キュー満杯等でデータを破棄（件数を `detail` に） | — |
+| `CLOCK_SKEW` | warning | 03 | 受け取った他の機器の電文で時刻ずれを検出（第5章）。04は発行しない（v0.2.8）。`detail` は `{device_id, ts}`（`device_id` はずれた電文の発信元、`ts` はその電文の元の ts で、受信時刻に置き換える前の文字列）。ずれが続く間は、同じ機器について間隔を空けて繰り返し出してよい（03は1時間に1回まで）（v0.2.9） | — |
+| `DATA_DROPPED` | warning | 03、04 | キュー満杯等でデータを破棄。`detail` は `{source, count}`（`source` は捨てた場所の名前で、空でない文字列。値は列挙しない。例：03は `history`、04は `db_writer`。`count` は前回の `DATA_DROPPED` から捨てた件数で、1以上の整数）（v0.2.9） | — |
 | `HOST_RESOURCE_HIGH` | warning／critical | 03 | Raspberry Piの温度・メモリ・ストレージのしきい値超過。`detail` は `{channel, value, threshold}`（自己監視のチャネル名・値・超えたしきい値。しきい値そのものは作品03の設定。v0.2.3） | `HOST_RESOURCE_NORMAL` |
 
 作品03は、履歴の書き込み（DB）に失敗したら自動で ALERT に入る（`reason` は `"history_write_failed"`。すでに ALERT・EMERGENCY なら変えない）。書き込みが回復し、ALERT に入れたルールも無ければ NORMAL に戻す（`reason` は `"history_write_recovered"`。ルールが残っていれば ALERT のまま、ルールの解除で戻る）。キューの満杯では ALERT に入らない（`DATA_DROPPED` で知らせる）（v0.2.4）。
 
 対になる復旧コード（`THRESHOLD_CLEARED`・`SENSOR_RECOVERED`・`INTERLOCK_RELEASED`・`UPSTREAM_RESTORED`・`DEVICE_ONLINE`・`RULE_CLEARED`・`HOST_RESOURCE_NORMAL`）の重大度は `info` とする（v0.2.1で明記）。`HOST_RESOURCE_NORMAL` の `detail` も `HOST_RESOURCE_HIGH` と同じく `{channel, value, threshold}` とする（v0.2.3）。
+
+`CLOCK_SKEW`・`DATA_DROPPED`・`DEVICE_OFFLINE`・`DEVICE_ONLINE` の `detail` は、上の表の項目をすべて必須とし、JSON Schemaで検査する（v0.2.9、open-questions #66）。
 
 コードを追加するときは本表とサンプル電文を同時に更新する。JSON Schemaではコードを列挙せず形式（英大文字とアンダースコア）だけを検査し、受信側は未知のコードも破棄せず重大度に従って扱う。
 
