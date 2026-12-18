@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -13,6 +14,7 @@ import pytest
 
 from iotspec import constants as c
 from iotspec.clock import VirtualClock, format_ts, parse_ts
+from iotspec.envelope import EnvelopeBuilder, SeqCounter
 from iotspec.ids import schedule_request_id
 from iotspec.profile import load_profile
 from iotspec.schema import validate
@@ -775,6 +777,8 @@ def test_gw_turns_request_for_uart_device_into_cmd_and_reports_result() -> None:
             app.handle_message(out.topic, out.payload())
     assert state.status == "done"
     assert state.acks[0]["cmd_id"] == state.acks[-1]["cmd_id"]
+    # UART の ACK の limited・applied も request/ack の done に写す（v0.2.9 #67）
+    assert state.acks[-1]["limited"] is False and state.acks[-1]["applied"] == {"level": 450}
 
 
 def test_gw_does_not_send_expired_cmd_and_rejects_request_with_expired() -> None:
@@ -1162,10 +1166,6 @@ def _gw_cmds(gw: Gw01Lite) -> list[dict[str, Any]]:
 
 
 def _ack_message(cmd_id: str, status: str = "done") -> bytes:
-    import json
-
-    from iotspec.envelope import EnvelopeBuilder, SeqCounter
-
     builder = EnvelopeBuilder(c.DEVICE_MCU_CPP_01, VirtualClock(T0), SeqCounter())
     payload = {"cmd_id": cmd_id, "status": status, "limited": False, "reason": None}
     if status == "done":
@@ -1235,3 +1235,68 @@ def test_gw_mqtt_cmd_uses_ack_that_arrives_before_timed_out() -> None:
     clock.advance(5)
     gw.tick()
     assert [o for o in gw.drain() if o.kind == c.KIND_REQUEST_ACK] == []
+
+
+@pytest.mark.parametrize(
+    "copied",
+    [
+        {"limited": True, "applied": {"level": 300}},
+        {"limited": False, "applied": {"level": 500}},
+        {"limited": False},
+        {},
+    ],
+)
+def test_gw_copies_limited_and_applied_from_cmd_ack(copied: dict[str, Any]) -> None:
+    """#67：cmd/ack（done）にある limited・applied だけを request/ack の done に写す。"""
+    gw, _, app = _gw_mqtt()
+    app.request(
+        {
+            "kind": "manual",
+            "target": "mcu-cpp-01",
+            "op": "set_actuator",
+            "args": {"id": "fan_main", "level": 500},
+        }
+    )
+    (req,) = [o for o in app.drain() if o.kind == c.KIND_REQUEST]
+    gw.handle_message(req.topic, req.payload())
+    out = gw.drain()
+    (cmd,) = [o.message for o in out if o.kind == c.KIND_CMD]
+    (accepted,) = [o.message for o in out if o.kind == c.KIND_REQUEST_ACK]
+    assert cmd is not None and accepted is not None
+    assert not {"limited", "applied"} & set(accepted["payload"])
+    builder = EnvelopeBuilder(c.DEVICE_MCU_CPP_01, VirtualClock(T0), SeqCounter())
+    ack = {"cmd_id": cmd["payload"]["cmd_id"], "status": "done", "reason": None, **copied}
+    gw.handle_message(
+        gw.topic(c.KIND_CMD_ACK, c.DEVICE_MCU_CPP_01),
+        json.dumps(builder.build(c.KIND_CMD_ACK, ack).to_dict()).encode(),
+    )
+    (done,) = [o.message for o in gw.drain() if o.kind == c.KIND_REQUEST_ACK]
+    assert done is not None and validate(done) == []
+    payload = done["payload"]
+    assert payload["status"] == "done"
+    assert {k: payload[k] for k in ("limited", "applied") if k in payload} == copied
+
+
+def test_gw_does_not_add_limited_when_cmd_failed() -> None:
+    """#67：done 以外の request/ack には limited・applied を付けない。"""
+    gw, _, app = _gw_mqtt()
+    app.request({"kind": "manual", "target": "mcu-cpp-01", "op": "get_status"})
+    (req,) = [o for o in app.drain() if o.kind == c.KIND_REQUEST]
+    gw.handle_message(req.topic, req.payload())
+    (cmd,) = _gw_cmds(gw)
+    builder = EnvelopeBuilder(c.DEVICE_MCU_CPP_01, VirtualClock(T0), SeqCounter())
+    ack = {
+        "cmd_id": cmd["payload"]["cmd_id"],
+        "status": "failed",
+        "limited": True,
+        "applied": {"level": 0},
+        "reason": "internal",
+    }
+    gw.handle_message(
+        gw.topic(c.KIND_CMD_ACK, c.DEVICE_MCU_CPP_01),
+        json.dumps(builder.build(c.KIND_CMD_ACK, ack).to_dict()).encode(),
+    )
+    (failed,) = [o.message for o in gw.drain() if o.kind == c.KIND_REQUEST_ACK]
+    assert failed is not None and validate(failed) == []
+    assert failed["payload"]["status"] == "failed"
+    assert not {"limited", "applied"} & set(failed["payload"])

@@ -1,5 +1,65 @@
 # Changelog
 
+## v0.2.9（2026-12-18）
+
+作品04 の開発と結合テスト v1.0.0 で見つかった空白を、3つの変更案（CR-1〜3。[docs/design/cr-v0.2.9.md](docs/design/cr-v0.2.9.md)）で決めました
+（[docs/open-questions.md](docs/open-questions.md) #66〜#68）。作業中に見つかった `DATA_DROPPED` の数え方も決めました（#69）。
+**トピックのメジャー版は `v1` のまま**で、UART・ゴールデン（35件）は変えていません。どれも項目の追加か、書かれていなかった形の明記です。
+v0.2.8 のサンプル電文とゴールデンは v0.2.9 でもすべて通ります。ただし CR-1 で、次の4つのコードの event は `detail` が必須になりました
+（作品03 v0.9.6・作品04 v0.9.0 が出す形は、そのまま通ります）。
+
+### 決定（#66：event の detail、CR-1）
+
+- `CLOCK_SKEW` は `{device_id, ts}`：ずれた電文の発信元と、その電文の元の ts（受信時刻に置き換える前）
+- `DATA_DROPPED` は `{source, count}`：捨てた場所の名前（空でない文字列。値は列挙しない）と、前回知らせてから捨てた件数（1以上の整数。数え方は #69）
+- `DEVICE_OFFLINE`・`DEVICE_ONLINE` は `{device_id}`：切れた・戻った機器
+- いずれも必須で、`schemas/event.schema.json` で検査する。spec.md 第6章
+
+### 決定（#67：request/ack の limited・applied、CR-2）
+
+- `request/ack` の `done` に、任意の項目 `limited`（真偽値）・`applied`（object）を足す
+- 作品03 は、その request から作った指令の cmd/ack（`done`）にあれば、そのまま写す。無ければ付けない。
+  指令を伴わない `done`（EMERGENCY の解除の承認）にも、`done` 以外の status にも付けない（後者は `schemas/request_ack.schema.json` で検査する）
+- spec.md 第3章・第4章
+
+### 決定（#68：シミュレータの開始時刻、CR-3）
+
+- `iotspec-sim run --start now|<ISO 8601 の時刻>` で、シナリオの開始時刻を上書きする。指定しなければ今のまま（シナリオの start）
+- `now` は起動時の現在時刻（UTC、ミリ秒）。時刻は電文の ts と同じ形（ミリ秒・末尾 Z）。不正な値は終了コード 2
+- 等速以外で流すと、仮想時刻は現在時刻から離れていく
+
+### 決定（#69：DATA_DROPPED の source と count）
+
+- `count` はその event の `source` で捨てた件数。`source` ごとに独立に数え、またいで足さない。合計を見せたい受け手は `source` ごとに足す
+- 区間は、同じ `source` について前回知らせてから（起動後の最初は起動から）。起動からの累計ではない。作品03 v0.9.6・作品04 v0.9.0 の実装と同じ
+- `source` は閉じた列挙にしない。既知の値は、作品03 の `history`・`history_queue`・`mqtt_out` と作品04 の `db_writer`。受け手は未知の値を受け流す
+- 知らせそのものが失われると、作品03 はその分を繰り越さない。足した値は実際より少ないことがある
+- spec.md 第6章。Schema の検査は変えていない（説明だけ）
+
+### 契約キット
+
+- gw-01：`request_ack_limited`（キットが mcu-cpp-01 の役で cmd に `limited: true`・`applied` を返し、request/ack の `done` に同じ値が載ることを確かめる）
+- 代役 gw_01_lite：MQTT・UART のどちらの指令からも `limited`・`applied` を写す
+- 自己テスト：壊した代役（`limited`・`applied` を写さない）が不合格になることを確かめる
+- 共通の `schema` チェックで、上の4つのコードの `detail` も検査される
+
+### そのほか
+
+- open-questions の「v0.2.9 の候補」の候補2 は #66 に移した。候補1（gw-01 が `CLOCK_SKEW` を出すことの検査）は扱わず、候補のまま残す
+- spec.md 第1章の「現在は」の版が v0.2.7 のままだったのを直した
+- README・docs/contract-tests.md の取り込みの例を `@v0.2.9` に。CLAUDE.md に、書類だけの PR では版を変えない規約を足した
+
+### 各作品への影響
+
+- 作品01・02：コードの変更なし
+- 作品03（v0.9.7）：**request/ack の `done` に、指令の cmd/ack の `limited`・`applied` を写す**。CR-1 と #69 は今の実装（v0.9.6）で合う。
+  キットの `request_ack_limited` が新しく掛かる
+- 作品04（v0.9.1）：`detail` を画面と通知で使える。「安全制約により {applied} で実行」を表示できる（`limited` が無ければ「分からない」と扱う。失敗ではない）。
+  `DATA_DROPPED` の件数は `source` ごとに見せる。合計を出すときは届いた `count` を `source` ごとに足す（累計として上書きしない）。
+  足した値は「少なくともこの件数」で、正確な総数とは言わない。作品03 の `source` は3つあり、知らない `source` も名前をそのまま見せて、捨てない。
+  `envmgr.sim.live` を消して `--start now` を使える
+- 結合テスト（v1.1.0）：開始時刻の差し替えをやめて `--start now` を使える。request/ack の `limited`・`applied` と、event の `detail` を確かめられる
+
 ## v0.2.8（2026-12-11）
 
 作品04 の設計で見つかった、`CLOCK_SKEW` の発行元のあいまいさを直しました（[docs/open-questions.md](docs/open-questions.md) #65）。

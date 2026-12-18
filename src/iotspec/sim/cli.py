@@ -3,8 +3,14 @@
     uv run iotspec-sim run <scenario> [--speed N] [--broker host:port]
     uv run iotspec-sim run <scenario> --speed 0 --dump out.jsonl   # ブローカーなしで一括生成
     uv run iotspec-sim run uart_link --uart /dev/ttyUSB0             # 既存のシリアルポートを開く
+    uv run iotspec-sim run normal_day --speed 1 --start now          # 今の時刻から等速で流す
 
 mcu-c-01 だけのシナリオで --uart を省くと、自分で pty を作り、相手が開くパスを表示する。
+
+--start はシナリオの開始時刻を上書きする（v0.2.9 #68）。now は起動時の現在時刻。省略すると
+シナリオの start のままで、同じ出力（msg_id・boot_id を除く）を再現できる。
+受け手（作品03・04）に時刻ずれと判定させずに流すには --speed 1 --start now を使う。
+等速以外では、仮想時刻が現在時刻から離れていく。
 
 <scenario> はシナリオ名（sim/scenarios/{name}.yaml）かファイルのパス。
 接続先は --broker、なければ環境変数 IOTSPEC_MQTT_URL（既定 mqtt://localhost:1883）。
@@ -16,13 +22,30 @@ import argparse
 import asyncio
 import json
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import aiomqtt
 
+from iotspec.clock import Clock, SystemClock, format_ts, parse_ts
 from iotspec.sim.mqtt import BrokerAddress, broker_from_env, run_over_mqtt
 from iotspec.sim.scenario import ScenarioError, load_scenario
 from iotspec.sim.simulation import Simulation
+
+START_NOW = "now"
+
+
+def _start(text: str) -> datetime | None:
+    """--start の値。now は None（起動時に時計を読む）。"""
+    if text == START_NOW:
+        return None
+    try:
+        return parse_ts(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"now か ISO 8601 の時刻（UTC、ミリ秒、末尾 Z。例 2026-11-20T06:00:00.000Z）"
+            f"ではない: {text!r}"
+        ) from None
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -34,6 +57,15 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("scenario", help="シナリオ名またはファイルのパス")
     run.add_argument(
         "--speed", type=float, help="倍速（0 は待たずに一括生成）。省略時はシナリオの値"
+    )
+    run.add_argument(
+        "--start",
+        type=_start,
+        default=argparse.SUPPRESS,
+        metavar="now|TIME",
+        help="シナリオの開始時刻を上書きする。now は起動時の現在時刻、TIME は "
+        "2026-11-20T06:00:00.000Z の形（UTC、ミリ秒、末尾 Z）。省略時はシナリオの start。"
+        "等速（--speed 1）以外では、仮想時刻が現在時刻から離れていく",
     )
     run.add_argument("--broker", help="host:port（省略時は IOTSPEC_MQTT_URL）")
     run.add_argument("--duration-s", type=float, help="シナリオの継続時間を上書きする（仮想秒）")
@@ -47,10 +79,14 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, clock: Clock | None = None) -> int:
     args = _parser().parse_args(argv)
+    start: datetime | None = None  # シナリオの start のまま
+    if hasattr(args, "start"):
+        # 電文の ts と同じミリ秒にそろえる
+        start = args.start or parse_ts(format_ts((clock or SystemClock()).now()))
     try:
-        scenario = load_scenario(args.scenario)
+        scenario = load_scenario(args.scenario, start=start)
     except ScenarioError as exc:
         print(f"シナリオが不正: {exc}", file=sys.stderr)
         return 2

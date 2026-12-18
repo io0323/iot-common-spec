@@ -28,6 +28,7 @@ from iotspec.constants import (
     DEVICE_MCU_C_01,
     DEVICE_MCU_CPP_01,
     KIND_CMD,
+    KIND_CMD_ACK,
     KIND_EVENT,
     KIND_REQUEST,
     KIND_REQUEST_ACK,
@@ -74,6 +75,10 @@ _MQTT_STATE = {
     "fw_version": "contract",
 }
 """相手役の mcu-cpp-01 が発行する online の state（ack は返さない）。"""
+LIMITED_WAIT_S = 5.0
+"""request_ack_limited で、cmd と最終結果をそれぞれ待つ時間。"""
+LIMITED_APPLIED = {"level": 300}
+"""request_ack_limited で mcu-cpp-01 の役が返す applied（要求の level 500 を丸めた値）。"""
 _TIMING_TOLERANCE_S = 0.25
 """pty とイベントループの揺らぎを見込んだ時間の許容。"""
 
@@ -560,6 +565,98 @@ async def cmd_expires_at(ctx: ContractContext, c: Checker) -> None:
             ref=result.ref(),
             expected=f"{CMD_EXPIRES_AFTER_S}秒以上",
             actual=f"{result.at - first.at:.2f}秒",
+        )
+
+
+@check(
+    ROLE,
+    "request_ack_limited",
+    "request から作った指令の cmd/ack（done）の limited・applied を、request/ack の done に"
+    "そのまま写す（v0.2.9 #67）",
+    order=36,
+)
+async def request_ack_limited(ctx: ContractContext, c: Checker) -> None:
+    # 相手役の mcu-cpp-01：online の state を出し、cmd に「安全制限で丸めた」と答える
+    await ctx.publish_as(DEVICE_MCU_CPP_01, KIND_STATE, _MQTT_STATE, topic_device=DEVICE_MCU_CPP_01)
+    await asyncio.sleep(SETTLE_S)
+    started = time.monotonic()
+    request_id = new_ulid(SystemClock())
+    payload: dict[str, Any] = {
+        "request_id": request_id,
+        "kind": "manual",
+        "target": DEVICE_MCU_CPP_01,
+        "op": "set_actuator",
+        "args": {"id": "fan_main", "level": 500},
+        "lease_s": 30,
+    }
+    await ctx.publish_as(DEVICE_APP_01, KIND_REQUEST, payload, topic_device=DEVICE_APP_01)
+
+    def response(o: Observed, *statuses: str) -> bool:
+        p = (o.message or {}).get("payload", {})
+        return (
+            o.kind == KIND_REQUEST_ACK
+            and p.get("request_id") == request_id
+            and p.get("status") in statuses
+        )
+
+    # 対象が自分のルールで出す cmd と取り違えないように、accepted の cmd_id で cmd を選ぶ
+    accepted = await ctx.observer.wait_for(
+        lambda o: response(o, "accepted", "rejected", "failed"), LIMITED_WAIT_S, since=started
+    )
+    p = (accepted.message or {}).get("payload", {}) if accepted is not None else {}
+    if not c.expect(
+        p.get("status") == "accepted" and isinstance(p.get("cmd_id"), str),
+        "mcu-cpp-01 への request が accepted（cmd_id 付き）にならない",
+        ref=accepted.ref() if accepted is not None else f"request_id={request_id}",
+        expected="accepted",
+        actual=p.get("status"),
+    ):
+        return
+    cmd_id = str(p["cmd_id"])
+    cmd = await ctx.observer.wait_for(
+        lambda o: _is_cmd_to(o, DEVICE_MCU_CPP_01, cmd_id), LIMITED_WAIT_S, since=started
+    )
+    if not c.expect(
+        cmd is not None,
+        "request を送っても mcu-cpp-01 への cmd が来ない",
+        ref=f"request_id={request_id}",
+        expected=f"cmd_id={cmd_id}",
+    ):
+        return
+    ack = {
+        "cmd_id": cmd_id,
+        "status": "done",
+        "limited": True,
+        "applied": LIMITED_APPLIED,
+        "reason": None,
+    }
+    await ctx.publish_as(DEVICE_MCU_CPP_01, KIND_CMD_ACK, ack, topic_device=DEVICE_MCU_CPP_01)
+    result = await ctx.observer.wait_for(
+        lambda o: response(o, "done", "failed", "rejected"), LIMITED_WAIT_S, since=started
+    )
+    if not c.expect(
+        result is not None,
+        "cmd/ack（done）を返しても request に最終結果が返らない",
+        ref=f"request_id={request_id}",
+        expected=f"{LIMITED_WAIT_S:g}秒以内に done",
+    ):
+        return
+    assert result is not None and result.message is not None
+    p = result.message["payload"]
+    c.expect(
+        p["status"] == "done",
+        "安全制限で丸めた指令（cmd/ack は done）の最終結果が done でない",
+        ref=result.ref(),
+        expected="done",
+        actual=p["status"],
+    )
+    for key in ("limited", "applied"):
+        c.expect(
+            key in p and p[key] == ack[key],
+            f"request/ack の done に cmd/ack の {key} が写っていない",
+            ref=result.ref(),
+            expected=ack[key],
+            actual=p.get(key),
         )
 
 

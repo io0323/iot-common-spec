@@ -1,6 +1,6 @@
-# 共通仕様 v0.2（iot-common-spec v0.2.8）：作品01〜04 の通信・データ仕様
+# 共通仕様 v0.2（iot-common-spec v0.2.9）：作品01〜04 の通信・データ仕様
 
-2026-11-20 · @io（v0.2.2・v0.2.3：2026-11-26、v0.2.4：2026-12-02、v0.2.5：2026-12-04、v0.2.6：2026-12-06、v0.2.7：2026-12-10、v0.2.8：2026-12-11）
+2026-11-20 · @io（v0.2.2・v0.2.3：2026-11-26、v0.2.4：2026-12-02、v0.2.5：2026-12-04、v0.2.6：2026-12-06、v0.2.7：2026-12-10、v0.2.8：2026-12-11、v0.2.9：2026-12-18）
 
 ## 1. 目的・適用範囲・版の方針
 
@@ -13,7 +13,7 @@
 ### 版の方針
 
 - 本書の版（v0.2）と、トピックに含めるメジャー版（`v1`）は別物。v0.2は項目の追加だけなのでトピックは `v1` のまま
-- 実体のリリースは v0.2.x で数える。現在は **v0.2.7**（v0.2.2 で UART の DIAG 種別、BOOT のリセット要因、INTERLOCK のコード、ttl_s の範囲、状態遷移と EVENT の表を、v0.2.3 で単位 `count` と gw-01 の telemetry のチャネルを、v0.2.4 で SYSTEM_MODE_CHANGED の reason の値を、v0.2.5 でリセット要因の割り当ての原則と BOOT の `detail.platform_reason`、mcu-cpp-01 のプロファイルの2チャネルを追加。v0.2.6 で結合テストで見つかった UART の空白（断の間の UPSTREAM_LOST、再送切れの reason、UART デバイスを online に戻す条件、作品03の再起動をまたぐ `cmd_ref`）と、起動時の BOOT の順序を、v0.2.7 で request から作ったリースの更新と、cmd の `expires_at`（再送の期限）を明記。いずれも項目の追加か、書かれていなかった動きの明記で、トピックは `v1` のまま。CHANGELOG.md）
+- 実体のリリースは v0.2.x で数える。現在は **v0.2.9**（v0.2.2 で UART の DIAG 種別、BOOT のリセット要因、INTERLOCK のコード、ttl_s の範囲、状態遷移と EVENT の表を、v0.2.3 で単位 `count` と gw-01 の telemetry のチャネルを、v0.2.4 で SYSTEM_MODE_CHANGED の reason の値を、v0.2.5 でリセット要因の割り当ての原則と BOOT の `detail.platform_reason`、mcu-cpp-01 のプロファイルの2チャネルを追加。v0.2.6 で結合テストで見つかった UART の空白（断の間の UPSTREAM_LOST、再送切れの reason、UART デバイスを online に戻す条件、作品03の再起動をまたぐ `cmd_ref`）と、起動時の BOOT の順序を、v0.2.7 で request から作ったリースの更新と、cmd の `expires_at`（再送の期限）を、v0.2.8 で `CLOCK_SKEW` の発行元を明記。v0.2.9 で event の `detail`（4つのコード）を定め、`request/ack` に `limited`・`applied` を追加。いずれも項目の追加か、書かれていなかった動きの明記で、トピックは `v1` のまま。CHANGELOG.md）
 - 受信側は知らない項目を無視する（前方互換）。必須項目の削除や意味の変更をするときだけトピックを `v2` に上げる
 - 各作品はREADMEに対応する仕様の版を書き、`iot-common-spec` をタグ指定で取り込む
 - 変更は `iot-common-spec` へのPull Requestで行い、影響する作品を説明に書く
@@ -139,6 +139,7 @@ gw-01（作品03）は、計測値の代わりに次の2種類の telemetry を�
 
 - `kind`：`manual`（優先度manual）、`schedule`（優先度schedule。`schedule` 項目必須）
 - `status`：`accepted`、`rejected`、`done`、`failed`。`reason` は上記に加え `not_permitted`、`lower_priority`、`target_offline`、`emergency_mode`、`gateway_timeout`
+- `limited`・`applied`（任意。v0.2.9、open-questions #67）：`done` のときだけ付けてよい。03は、その request から作った指令の cmd/ack（`done`）に `limited`・`applied` があれば、そのまま写す。無ければ付けない。指令を伴わない `done`（EMERGENCY の解除の承認）にも付けない。受け手は、無ければ「丸められたかどうかは分からない」と扱う
 
 ## 4. 指令と要求
 
@@ -217,7 +218,7 @@ gw-01（作品03）は、計測値の代わりに次の2種類の telemetry を�
 - リースはデバイスが指令を受信した時刻から数え、「受信時刻＋`lease_s`」ちょうどで切れる。`expires_at` はこれとは別の検査で、`expires_at` を過ぎて届いた指令は実行しない（v0.2.1で明記）
 - `set_actuator` 以外の op に付いた `lease_s` は値によらず無視する。JSON Schemaも `lease_s` の範囲を `set_actuator` のときだけ検査する（v0.2.1で明記）
 
-リースは「その間、上位が制御する権利」の期限であり、「その間、出力を続けてよい」という意味ではない。デバイスの安全制約はリースより常に優先する。たとえば `lease_s: 600` でポンプを動かしても、作品02は連続30秒で止め、ackに `limited: true` を付ける。更新が2回続けて届かなくても期限には間に合うが、3回途絶えると期限が切れ、デバイスは自律制御に戻る。
+リースは「その間、上位が制御する権利」の期限であり、「その間、出力を続けてよい」という意味ではない。デバイスの安全制約はリースより常に優先する。たとえば `lease_s: 600` でポンプを動かしても、作品02は連続30秒で止め、ackに `limited: true` を付ける。request から作った指令なら、03はこの `limited`・`applied` を `request/ack` の `done` に写し、安全制約で丸められたことを要求元（04）に伝える。丸められても `done` であり、失敗ではない（v0.2.9、open-questions #67）。更新が2回続けて届かなくても期限には間に合うが、3回途絶えると期限が切れ、デバイスは自律制御に戻る。
 
 ### 優先度
 
@@ -297,17 +298,26 @@ gw-01（作品03）は、計測値の代わりに次の2種類の telemetry を�
 | `INTERLOCK_ACTIVE` | warning | 01、02 | 安全制限が動作（出力を丸めた、強制停止した）。01はUARTのEVENT code 9・10で送る（v0.2.2） | `INTERLOCK_RELEASED` |
 | `MODE_CHANGED` | info | 02 | 自動／手動／省電力の切替 | — |
 | `UPSTREAM_LOST` | warning | 01、02 | 上位（03）との接続断。自律制御で継続中 | `UPSTREAM_RESTORED` |
-| `DEVICE_OFFLINE` | warning | 03 | デバイスの切断を確定 | `DEVICE_ONLINE` |
+| `DEVICE_OFFLINE` | warning | 03 | デバイスの切断を確定。`detail` は `{device_id}`（切れた機器。`DEVICE_ONLINE` では戻った機器。v0.2.9） | `DEVICE_ONLINE` |
 | `SYSTEM_MODE_CHANGED` | 遷移先で決める：NORMAL は info、ALERT は warning、EMERGENCY は critical（v0.2.3） | 03 | NORMAL／ALERT／EMERGENCYの切替。`detail` は `{from, to, reason}`（`from`・`to` は NORMAL・ALERT・EMERGENCY。`reason` は文字列で、ルールによる切替は発火したルールの `rule_id`、承認による解除は `"approved_by_request"`（作品04の request）か `"approved_by_gwctl"`、履歴の書き込みによる切替は `"history_write_failed"`・`"history_write_recovered"`（v0.2.4））。EMERGENCY の解除は、条件の回復と作品04（request の set_mode NORMAL。第4章）または gwctl の承認で行う（v0.2.3） | — |
 | `RULE_FIRED` | info〜critical | 03 | ルール発火。`detail` は `{rule_id, message?}`。重大度はルールの notify の level（info・warning・critical）に従い、notify のないルールは info（v0.2.3） | `RULE_CLEARED`（info） |
 | `COMMAND_FAILED` | warning | 03 | 指令が失敗・タイムアウト | — |
-| `CLOCK_SKEW` | warning | 03 | 受け取った他の機器の電文で時刻ずれを検出（第5章）。04は発行しない（v0.2.8） | — |
-| `DATA_DROPPED` | warning | 03、04 | キュー満杯等でデータを破棄（件数を `detail` に） | — |
+| `CLOCK_SKEW` | warning | 03 | 受け取った他の機器の電文で時刻ずれを検出（第5章）。04は発行しない（v0.2.8）。`detail` は `{device_id, ts}`（`device_id` はずれた電文の発信元、`ts` はその電文の元の ts で、受信時刻に置き換える前の文字列）。ずれが続く間は、同じ機器について間隔を空けて繰り返し出してよい（03は1時間に1回まで）（v0.2.9） | — |
+| `DATA_DROPPED` | warning | 03、04 | キュー満杯等でデータを破棄。`detail` は `{source, count}`（`source` は捨てた場所の名前で、空でない文字列。既知の値は下記）。`count` はその `source` で、前回知らせてから新しく捨てた件数で、1以上の整数（数え方は下記）（v0.2.9） | — |
 | `HOST_RESOURCE_HIGH` | warning／critical | 03 | Raspberry Piの温度・メモリ・ストレージのしきい値超過。`detail` は `{channel, value, threshold}`（自己監視のチャネル名・値・超えたしきい値。しきい値そのものは作品03の設定。v0.2.3） | `HOST_RESOURCE_NORMAL` |
 
 作品03は、履歴の書き込み（DB）に失敗したら自動で ALERT に入る（`reason` は `"history_write_failed"`。すでに ALERT・EMERGENCY なら変えない）。書き込みが回復し、ALERT に入れたルールも無ければ NORMAL に戻す（`reason` は `"history_write_recovered"`。ルールが残っていれば ALERT のまま、ルールの解除で戻る）。キューの満杯では ALERT に入らない（`DATA_DROPPED` で知らせる）（v0.2.4）。
 
 対になる復旧コード（`THRESHOLD_CLEARED`・`SENSOR_RECOVERED`・`INTERLOCK_RELEASED`・`UPSTREAM_RESTORED`・`DEVICE_ONLINE`・`RULE_CLEARED`・`HOST_RESOURCE_NORMAL`）の重大度は `info` とする（v0.2.1で明記）。`HOST_RESOURCE_NORMAL` の `detail` も `HOST_RESOURCE_HIGH` と同じく `{channel, value, threshold}` とする（v0.2.3）。
+
+`CLOCK_SKEW`・`DATA_DROPPED`・`DEVICE_OFFLINE`・`DEVICE_ONLINE` の `detail` は、上の表の項目をすべて必須とし、JSON Schemaで検査する（v0.2.9、open-questions #66）。
+
+`DATA_DROPPED` の `source` と `count`（v0.2.9、open-questions #69）：
+
+- `source` の既知の値は、03の `history`（DBに書けない間の保持があふれた）・`history_queue`（履歴の書き込み待ちのキューがあふれた）・`mqtt_out`（MQTTの送信待ちのキューに入らなかった）と、04の `db_writer`（DBの書き込み待ちがあふれた）。閉じた列挙ではなく、JSON Schemaでも検査しない。受け手は未知の値も破棄せず、そのまま扱う
+- `count` は、その event の `source` で捨てた件数。`source` ごとに独立に数え、`source` をまたいで足さない。合計を見せたい受け手は、`source` ごとに足す
+- 数える区間は、同じ `source` について前回知らせてから今回まで（起動後の最初は、起動から）。起動からの累計ではないので、受け手は届いた `count` を足してよい
+- 知らせそのものが失われることもあり（03は、失われた分を次の `count` に繰り越さない）、足した値は実際に捨てた件数より少ないことがある
 
 コードを追加するときは本表とサンプル電文を同時に更新する。JSON Schemaではコードを列挙せず形式（英大文字とアンダースコア）だけを検査し、受信側は未知のコードも破棄せず重大度に従って扱う。
 
@@ -453,12 +463,12 @@ v0.2.1（文書修正）：規範部分（Schema・トピック・フレーム�
 |---|---|---|
 | 01 | `gw-01` 簡易版がUARTの上位としてHEARTBEAT・CMDを送る。仮想シリアルで作品01のホスト版に、またはRenodeの仮想UARTをホストの端末につないで接続する（Renode側の接続方法は着手時に確認） | ゴールデンフレームの一致、ACK、重複 `cmd_ref` への前回ACK、上位断での手動解除と復帰時の LOST → RESTORED、作品03の再起動後の `cmd_ref`（v0.2.6） |
 | 02 | `gw-01` 簡易版がMQTTでcmdを送る | Schema適合、ack、リースの期限切れ、重複 `cmd_id`、`limited`、期限切れの cmd を `rejected`（`expired`）で弾く（v0.2.7） |
-| 03 | `mcu-c-01`、`mcu-cpp-01`、`app-01` | UART⇔MQTTの変換、再送と重複排除、調停、`request/ack`、起動時の HEARTBEAT → GET_STATUS、UARTデバイスの online への戻し方（v0.2.6）、cmd の `expires_at` と `failed` の時刻（v0.2.7） |
+| 03 | `mcu-c-01`、`mcu-cpp-01`、`app-01` | UART⇔MQTTの変換、再送と重複排除、調停、`request/ack`、起動時の HEARTBEAT → GET_STATUS、UARTデバイスの online への戻し方（v0.2.6）、cmd の `expires_at` と `failed` の時刻（v0.2.7）、cmd/ack の `limited`・`applied` を `request/ack` に写す（v0.2.9） |
 | 04 | `mcu-c-01`・`mcu-cpp-01`（データ）、`gw-01` 簡易版（`request/ack`） | 取り込み、品質の扱い、要求の再送、決定的な `request_id`、新しい `request_id` でのリースの更新（v0.2.7） |
 
 各作品はCIで、上の相手役を `docker compose` で立ち上げて自分の契約テストを実行する。
 
-シナリオでは、温度の日周変動・照度の昼夜・給水後の土壌水分上昇といった通常の値のほか、第5章の品質問題（故障、途絶、欠番、重複、時刻ずれ、破損フレーム）を時刻指定で注入できる。仮想時間での倍速実行と、過去データの一括生成（作品04の性能試験用）にも対応する。
+シナリオでは、温度の日周変動・照度の昼夜・給水後の土壌水分上昇といった通常の値のほか、第5章の品質問題（故障、途絶、欠番、重複、時刻ずれ、破損フレーム）を時刻指定で注入できる。仮想時間での倍速実行と、過去データの一括生成（作品04の性能試験用）にも対応する。シナリオの開始時刻は固定の日時で、`iotspec-sim run --start now|<時刻>` で上書きできる（v0.2.9、open-questions #68）。等速以外で流すと、仮想時刻は現在時刻から離れていく。
 
 ### MQTTの認証とACL（v0.2.1）
 

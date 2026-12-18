@@ -37,6 +37,14 @@
         "cmd_id": {
           "$ref": "common.schema.json#/$defs/ulid"
         },
+        "limited": {
+          "description": "その request から作った指令の cmd/ack（done）の limited をそのまま写す。cmd/ack に無ければ付けない（v0.2.9 #67）",
+          "type": "boolean"
+        },
+        "applied": {
+          "description": "その request から作った指令の cmd/ack（done）の applied をそのまま写す。cmd/ack に無ければ付けない（v0.2.9 #67）",
+          "type": "object"
+        },
         "reason": {
           "anyOf": [
             {
@@ -103,6 +111,39 @@
                   "type": "null"
                 }
               }
+            }
+          }
+        },
+        {
+          "description": "limited・applied は done のときだけ付けてよい（任意。v0.2.9 #67）",
+          "if": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "accepted",
+                  "rejected",
+                  "failed"
+                ]
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "limited"
+                  ]
+                },
+                {
+                  "required": [
+                    "applied"
+                  ]
+                }
+              ]
             }
           }
         }
