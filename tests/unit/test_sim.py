@@ -9,6 +9,7 @@ import itertools
 import json
 from collections import Counter, defaultdict
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -19,6 +20,7 @@ from iotspec.dedup import SeqDedupWindow, exempt_from_seq_checks
 from iotspec.envelope import EnvelopeBuilder, SeqCounter
 from iotspec.profile import load_profile
 from iotspec.schema import validate
+from iotspec.sim.cli import main as sim_main
 from iotspec.sim.devices import Outgoing
 from iotspec.sim.devices.mcu_cpp_01 import (
     FAN_INTERLOCK_CHANNEL,
@@ -739,3 +741,67 @@ def test_scenario_without_temp_aux_signal_is_rejected() -> None:
     with pytest.raises(ScenarioError) as info:
         parse_scenario(data)
     assert any("temp_aux" in e for e in info.value.errors), info.value.errors
+
+
+# ---------------------------------------------------------------- iotspec-sim run --start（#68）
+
+
+def _dump(path: Path, *args: str, clock: VirtualClock | None = None) -> list[dict[str, Any]]:
+    argv = ["run", "duplicate_and_gap", "--speed", "0", "--duration-s", "60"]
+    assert sim_main([*argv, "--dump", str(path), *args], clock=clock) == 0
+    return [json.loads(line)["message"] for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def test_cli_without_start_uses_scenario_start(tmp_path: Path) -> None:
+    """--start を省くと今までと同じ（時計を読まず、シナリオの start から始まる）。"""
+    expected = load_scenario("duplicate_and_gap").start
+    messages = _dump(tmp_path / "a.jsonl", clock=VirtualClock(T0 + timedelta(days=30)))
+    assert messages[0]["ts"] == format_ts(expected)
+    explicit = _dump(tmp_path / "b.jsonl", "--start", format_ts(expected))
+    random_ids = ("msg_id", "boot_id")  # 起動ごとに乱数で作る
+    for message in (*messages, *explicit):
+        for key in random_ids:
+            del message[key]
+    assert explicit == messages
+
+
+def test_cli_start_now_uses_current_time_in_millis(tmp_path: Path) -> None:
+    now = datetime(2026, 12, 18, 3, 4, 5, 678_901, tzinfo=UTC)
+    messages = _dump(tmp_path / "a.jsonl", "--start", "now", clock=VirtualClock(now))
+    assert messages[0]["ts"] == "2026-12-18T03:04:05.678Z"
+    assert all(validate(m) == [] for m in messages)
+
+
+def test_cli_start_time_shifts_every_message(tmp_path: Path) -> None:
+    base = _dump(tmp_path / "a.jsonl")
+    shifted = _dump(tmp_path / "b.jsonl", "--start", "2026-11-21T09:00:00.000Z")
+    assert len(shifted) == len(base)
+    gaps = {parse_ts(b["ts"]) - parse_ts(a["ts"]) for a, b in zip(base, shifted, strict=True)}
+    assert gaps == {timedelta(days=1)}
+
+
+def test_start_override_moves_faults() -> None:
+    """注入する異常の時刻も、新しい開始時刻から数える。"""
+    original = load_scenario("sensor_fault")
+    start = original.start + timedelta(days=3)
+    moved = load_scenario("sensor_fault", start=start)
+    assert moved.start == start and moved.faults
+    assert [f.at - start for f in moved.faults] == [f.at - original.start for f in original.faults]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        "tomorrow",
+        "2026-11-20",
+        "2026-11-20T06:00:00Z",  # ミリ秒がない
+        "2026-11-20T06:00:00.000+09:00",  # UTC でない
+        "2026-02-30T06:00:00.000Z",  # ない日付
+    ],
+)
+def test_cli_rejects_bad_start(value: str, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        sim_main(["run", "normal_day", "--speed", "0", "--start", value])
+    assert exc.value.code == 2
+    assert "--start" in capsys.readouterr().err

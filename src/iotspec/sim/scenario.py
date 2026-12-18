@@ -134,11 +134,18 @@ def _validator() -> Draft202012Validator:
     return Draft202012Validator(contents, registry=registry())
 
 
-def parse_scenario(data: Any, source: str = "<scenario>") -> Scenario:
+def parse_scenario(
+    data: Any, source: str = "<scenario>", *, start: datetime | None = None
+) -> Scenario:
+    """シナリオの内容を検証して Scenario にする。
+
+    start を渡すと、シナリオの start の代わりに使う（faults などの at_s もそこから数える。#68）。
+    """
     errors = sorted(f"{json_pointer(e)}: {e.message}" for e in _validator().iter_errors(data))
     if errors:
         raise ScenarioError(source, errors)
-    start = parse_ts(data["start"])
+    if start is None:
+        start = parse_ts(data["start"])
     problems: list[str] = []
     devices: list[DeviceConfig] = []
     for i, raw in enumerate(data["devices"]):
@@ -216,10 +223,13 @@ def parse_scenario(data: Any, source: str = "<scenario>") -> Scenario:
     )
 
 
-def load_scenario(name_or_path: str | Path) -> Scenario:
-    """シナリオ名（sim/scenarios/{name}.yaml）またはファイルのパスから読み込む。"""
+def load_scenario(name_or_path: str | Path, *, start: datetime | None = None) -> Scenario:
+    """シナリオ名（sim/scenarios/{name}.yaml）またはファイルのパスから読み込む。
+
+    start を渡すと、シナリオの開始時刻を上書きする（v0.2.9 #68）。
+    """
     path = Path(name_or_path)
     if path.suffix not in (".yaml", ".yml"):
         path = SCENARIO_DIR / f"{name_or_path}.yaml"
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    return parse_scenario(data, str(path))
+    return parse_scenario(data, str(path), start=start)

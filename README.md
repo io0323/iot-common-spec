@@ -48,6 +48,7 @@ docker compose up -d mosquitto                 # ACL・パスワード付きの 
 export IOTSPEC_MQTT_PASSWORD=iotspec-dev       # gen_passwd.sh の既定値
 
 uv run iotspec-sim run normal_day --speed 60                       # 作品02の代役が1日を60倍速で
+uv run iotspec-sim run normal_day --speed 1 --start now            # 今の時刻から等速で（受け手に時刻ずれと判定されない）
 uv run iotspec-sim run request_flow                                # 作品04 → 作品03 の要求の流れ
 uv run iotspec-sim run uart_link                                   # 作品03 ⇔ 作品01 を pty でつなぐ
 uv run iotspec-sim run emergency_approval                          # 作品04 → 作品03 の EMERGENCY の解除の承認
@@ -58,6 +59,10 @@ SCENARIO=normal_day docker compose up sim                          # コンテ�
 シナリオは `sim/scenarios/`（normal_day・sensor_fault・duplicate_and_gap・request_flow・uart_link・emergency_approval）。
 mcu-c-01 だけのシナリオでは pty を作ってパスを表示するので、作品03（または作品01のホスト版の相手）がそこにつなげます。
 既存のシリアルポートを開くときは `--uart PATH` を使います。
+
+シナリオの開始時刻は固定の日時です。`--start now`（起動時の現在時刻）か `--start 2026-11-20T06:00:00.000Z`（UTC、ミリ秒、末尾 Z）で
+上書きできます。指定しなければシナリオの start のままで、`--dump` の出力（`msg_id`・`boot_id` を除く）を再現できます。
+等速（`--speed 1`）以外で流すと、仮想時刻は現在時刻から離れていきます（離れが5分を超えると、受け手は時刻ずれと判定します）。
 
 ## 契約テスト
 
