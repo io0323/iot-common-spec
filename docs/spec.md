@@ -139,6 +139,7 @@ gw-01（作品03）は、計測値の代わりに次の2種類の telemetry を�
 
 - `kind`：`manual`（優先度manual）、`schedule`（優先度schedule。`schedule` 項目必須）
 - `status`：`accepted`、`rejected`、`done`、`failed`。`reason` は上記に加え `not_permitted`、`lower_priority`、`target_offline`、`emergency_mode`、`gateway_timeout`
+- `limited`・`applied`（任意。v0.2.9、open-questions #67）：`done` のときだけ付けてよい。03は、その request から作った指令の cmd/ack（`done`）に `limited`・`applied` があれば、そのまま写す。無ければ付けない。指令を伴わない `done`（EMERGENCY の解除の承認）にも付けない。受け手は、無ければ「丸められたかどうかは分からない」と扱う
 
 ## 4. 指令と要求
 
@@ -217,7 +218,7 @@ gw-01（作品03）は、計測値の代わりに次の2種類の telemetry を�
 - リースはデバイスが指令を受信した時刻から数え、「受信時刻＋`lease_s`」ちょうどで切れる。`expires_at` はこれとは別の検査で、`expires_at` を過ぎて届いた指令は実行しない（v0.2.1で明記）
 - `set_actuator` 以外の op に付いた `lease_s` は値によらず無視する。JSON Schemaも `lease_s` の範囲を `set_actuator` のときだけ検査する（v0.2.1で明記）
 
-リースは「その間、上位が制御する権利」の期限であり、「その間、出力を続けてよい」という意味ではない。デバイスの安全制約はリースより常に優先する。たとえば `lease_s: 600` でポンプを動かしても、作品02は連続30秒で止め、ackに `limited: true` を付ける。更新が2回続けて届かなくても期限には間に合うが、3回途絶えると期限が切れ、デバイスは自律制御に戻る。
+リースは「その間、上位が制御する権利」の期限であり、「その間、出力を続けてよい」という意味ではない。デバイスの安全制約はリースより常に優先する。たとえば `lease_s: 600` でポンプを動かしても、作品02は連続30秒で止め、ackに `limited: true` を付ける。request から作った指令なら、03はこの `limited`・`applied` を `request/ack` の `done` に写し、安全制約で丸められたことを要求元（04）に伝える。丸められても `done` であり、失敗ではない（v0.2.9、open-questions #67）。更新が2回続けて届かなくても期限には間に合うが、3回途絶えると期限が切れ、デバイスは自律制御に戻る。
 
 ### 優先度
 
@@ -455,7 +456,7 @@ v0.2.1（文書修正）：規範部分（Schema・トピック・フレーム�
 |---|---|---|
 | 01 | `gw-01` 簡易版がUARTの上位としてHEARTBEAT・CMDを送る。仮想シリアルで作品01のホスト版に、またはRenodeの仮想UARTをホストの端末につないで接続する（Renode側の接続方法は着手時に確認） | ゴールデンフレームの一致、ACK、重複 `cmd_ref` への前回ACK、上位断での手動解除と復帰時の LOST → RESTORED、作品03の再起動後の `cmd_ref`（v0.2.6） |
 | 02 | `gw-01` 簡易版がMQTTでcmdを送る | Schema適合、ack、リースの期限切れ、重複 `cmd_id`、`limited`、期限切れの cmd を `rejected`（`expired`）で弾く（v0.2.7） |
-| 03 | `mcu-c-01`、`mcu-cpp-01`、`app-01` | UART⇔MQTTの変換、再送と重複排除、調停、`request/ack`、起動時の HEARTBEAT → GET_STATUS、UARTデバイスの online への戻し方（v0.2.6）、cmd の `expires_at` と `failed` の時刻（v0.2.7） |
+| 03 | `mcu-c-01`、`mcu-cpp-01`、`app-01` | UART⇔MQTTの変換、再送と重複排除、調停、`request/ack`、起動時の HEARTBEAT → GET_STATUS、UARTデバイスの online への戻し方（v0.2.6）、cmd の `expires_at` と `failed` の時刻（v0.2.7）、cmd/ack の `limited`・`applied` を `request/ack` に写す（v0.2.9） |
 | 04 | `mcu-c-01`・`mcu-cpp-01`（データ）、`gw-01` 簡易版（`request/ack`） | 取り込み、品質の扱い、要求の再送、決定的な `request_id`、新しい `request_id` でのリースの更新（v0.2.7） |
 
 各作品はCIで、上の相手役を `docker compose` で立ち上げて自分の契約テストを実行する。

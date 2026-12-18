@@ -55,6 +55,7 @@ def test_required_checks_exist() -> None:
             "golden_conversion",
             "uart_cmd_limits",
             "request_ack",
+            "request_ack_limited",
             "bridged_offline_state",
             "schema",
             "publish_rate",

@@ -15,6 +15,8 @@
   ack が2秒来なければ同じ cmd_id・同じ expires_at で最大3回再送する。TIMED_OUT（要求元に
   failed、target_offline）は expires_at＋余裕（最初の送信＋CMD_TIMED_OUT_AFTER_S）を過ぎてからにし、
   それまでに届いた ack は使う
+- request から作った指令（MQTT・UART とも）の cmd/ack（done）に limited・applied があれば、
+  request/ack の done にそのまま写す（v0.2.9 #67）
 
 通信は持たない。MQTT へ送る電文は outbox、UART へ送るバイト列は uart_tx に積む。
 時刻は Clock から取る。
@@ -151,7 +153,14 @@ class RequestRecord:
     cmd_id: str | None = None
     done_at: datetime | None = None
     received_at: datetime | None = None
+    limits: dict[str, Any] = field(default_factory=dict)
+    """指令の cmd/ack（done）から写す limited・applied（あるものだけ。v0.2.9 #67）。"""
     responses: list[dict[str, Any]] = field(default_factory=list)
+
+
+def _limits(ack: Mapping[str, Any]) -> dict[str, Any]:
+    """cmd/ack から request/ack の done に写す項目（あるものだけ。v0.2.9 #67）。"""
+    return {key: ack[key] for key in ("limited", "applied") if key in ack}
 
 
 class Gw01Lite:
@@ -443,6 +452,8 @@ class Gw01Lite:
         payload: dict[str, Any] = {"request_id": record.request_id, "status": record.status}
         if record.cmd_id is not None:
             payload["cmd_id"] = record.cmd_id
+        if record.status == "done":
+            payload.update(record.limits)
         payload["reason"] = record.reason if record.status in ("rejected", "failed") else None
         record.responses.append(payload)
         self._publish(KIND_REQUEST_ACK, payload, topic_device=DEVICE_APP_01)
@@ -515,8 +526,9 @@ class Gw01Lite:
         if request is None or request.status != "accepted":
             return
         status = cmd.ack["status"] if cmd.ack is not None else None
-        if status == "done":
+        if cmd.ack is not None and status == "done":
             request.status, request.reason = "done", None
+            request.limits = _limits(cmd.ack)
         else:
             # 拒否・失敗・タイムアウト：要求元には failed（タイムアウトは target_offline。#55）
             request.status = "failed"
@@ -655,8 +667,9 @@ class Gw01Lite:
             return
         if cmd.expired:
             request.status, request.reason = "rejected", "expired"  # #40
-        elif status == "done":
+        elif cmd.ack is not None and status == "done":
             request.status, request.reason = "done", None
+            request.limits = _limits(cmd.ack)
         else:
             # 指令が拒否・失敗・タイムアウト：要求元には failed
             # （代役の選択。タイムアウトの reason は target_offline）

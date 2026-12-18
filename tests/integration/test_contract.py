@@ -363,6 +363,23 @@ async def test_broken_gw_returns_failed_before_expires_at(
     assert any("expires_at＋余裕より前" in f.message for f in results["cmd_expires_at"].failures)
 
 
+async def test_broken_gw_does_not_copy_limited(
+    broker: BrokerAddress, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """v0.2.9 #67：cmd/ack の limited・applied を request/ack に写さない（v0.2.8 までの動き）。"""
+    import iotspec.sim.devices.gw_01_lite as gw_module
+
+    monkeypatch.setattr(gw_module, "_limits", lambda ack: {})
+    results = _by_name(
+        await run_contract("gw-01", broker, standin_target("gw-01"), only=["request_ack_limited"])
+    )
+    print(format_results(list(results.values())))
+    assert results["request_ack_limited"].status == "failed"
+    messages = [f.message for f in results["request_ack_limited"].failures]
+    assert any("limited が写っていない" in m for m in messages)
+    assert any("applied が写っていない" in m for m in messages)
+
+
 async def test_broken_mcu_cpp_executes_expired_cmd(broker: BrokerAddress) -> None:
     """v0.2.7 #60：expires_at を見ずに実行する。"""
 

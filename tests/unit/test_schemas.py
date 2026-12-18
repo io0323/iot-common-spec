@@ -104,6 +104,10 @@ EXPECTED: dict[str, tuple[str, str]] = {
     "request_ack__unknown_reason": ("/payload/reason", "anyOf"),
     "request_ack__rejected_without_reason": ("/payload/reason", "not"),
     "request_ack__bad_status": ("/payload/status", "enum"),
+    "request_ack__accepted_with_limited": ("/payload", "not"),
+    "request_ack__failed_with_applied": ("/payload", "not"),
+    "request_ack__limited_not_boolean": ("/payload/limited", "type"),
+    "request_ack__applied_not_object": ("/payload/applied", "type"),
 }
 
 KIND_FILE_PREFIXES = [name.removeprefix("iot.v1.") for name in SCHEMA_NAMES.values()]

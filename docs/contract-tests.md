@@ -114,6 +114,7 @@ iotspec-contract --role mcu-cpp-01 --target-cmd "./build/host/mcu_cpp_01 --broke
 | `uart_cmd_limits` | 作品01への CMD は毎秒1件（再送を含む）・未完了4件まで、ACK が2秒来なければ同じ cmd_ref で最大3回再送 |
 | `request_ack` | request に accepted（cmd_id 付き）→ done を返し、同じ request_id の再送には現在の状態を返す |
 | `cmd_expires_at` | mcu-cpp-01 宛ての request（契約テストが mcu-cpp-01 の役で online の state を出し、cmd には答えない）で、cmd に expires_at（最初の送信＋10秒、再送も同じ値）を付け、failed（target_offline）を返すのが expires_at＋2秒の後（v0.2.7 #60） |
+| `request_ack_limited` | mcu-cpp-01 宛ての request（契約テストが mcu-cpp-01 の役で online の state を出し、cmd に cmd/ack の done・limited: true・applied を返す）で、request/ack の done に同じ limited・applied が載る（v0.2.9 #67） |
 | `bridged_offline_state` | UART デバイスが3秒途絶えると、そのデバイス名義の offline の state を bridged_by 付き・retain で発行する |
 | `uart_recovery_get_status` | offline にした UART デバイスから有効なフレームが戻ると GET_STATUS で STATE を求め、STATE を受けるまでは offline のまま（同じ起動の TELEMETRY は変換する）。STATE で online の state（bridged_by 付き）→ DEVICE_ONLINE（v0.2.6 #56。`bridged_offline_state` のあとに行う） |
 | 共通 | `schema`・`seq_and_boot_id`・`publish_rate`・`boot_after_online`（UART 由来の電文の seq は欠番を残すので単調増加で判定） |
