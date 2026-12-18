@@ -303,7 +303,7 @@ gw-01（作品03）は、計測値の代わりに次の2種類の telemetry を�
 | `RULE_FIRED` | info〜critical | 03 | ルール発火。`detail` は `{rule_id, message?}`。重大度はルールの notify の level（info・warning・critical）に従い、notify のないルールは info（v0.2.3） | `RULE_CLEARED`（info） |
 | `COMMAND_FAILED` | warning | 03 | 指令が失敗・タイムアウト | — |
 | `CLOCK_SKEW` | warning | 03 | 受け取った他の機器の電文で時刻ずれを検出（第5章）。04は発行しない（v0.2.8）。`detail` は `{device_id, ts}`（`device_id` はずれた電文の発信元、`ts` はその電文の元の ts で、受信時刻に置き換える前の文字列）。ずれが続く間は、同じ機器について間隔を空けて繰り返し出してよい（03は1時間に1回まで）（v0.2.9） | — |
-| `DATA_DROPPED` | warning | 03、04 | キュー満杯等でデータを破棄。`detail` は `{source, count}`（`source` は捨てた場所の名前で、空でない文字列。値は列挙しない。例：03は `history`、04は `db_writer`。`count` は前回の `DATA_DROPPED` から捨てた件数で、1以上の整数）（v0.2.9） | — |
+| `DATA_DROPPED` | warning | 03、04 | キュー満杯等でデータを破棄。`detail` は `{source, count}`（`source` は捨てた場所の名前で、空でない文字列。既知の値は下記）。`count` はその `source` で、前回知らせてから新しく捨てた件数で、1以上の整数（数え方は下記）（v0.2.9） | — |
 | `HOST_RESOURCE_HIGH` | warning／critical | 03 | Raspberry Piの温度・メモリ・ストレージのしきい値超過。`detail` は `{channel, value, threshold}`（自己監視のチャネル名・値・超えたしきい値。しきい値そのものは作品03の設定。v0.2.3） | `HOST_RESOURCE_NORMAL` |
 
 作品03は、履歴の書き込み（DB）に失敗したら自動で ALERT に入る（`reason` は `"history_write_failed"`。すでに ALERT・EMERGENCY なら変えない）。書き込みが回復し、ALERT に入れたルールも無ければ NORMAL に戻す（`reason` は `"history_write_recovered"`。ルールが残っていれば ALERT のまま、ルールの解除で戻る）。キューの満杯では ALERT に入らない（`DATA_DROPPED` で知らせる）（v0.2.4）。
@@ -311,6 +311,13 @@ gw-01（作品03）は、計測値の代わりに次の2種類の telemetry を�
 対になる復旧コード（`THRESHOLD_CLEARED`・`SENSOR_RECOVERED`・`INTERLOCK_RELEASED`・`UPSTREAM_RESTORED`・`DEVICE_ONLINE`・`RULE_CLEARED`・`HOST_RESOURCE_NORMAL`）の重大度は `info` とする（v0.2.1で明記）。`HOST_RESOURCE_NORMAL` の `detail` も `HOST_RESOURCE_HIGH` と同じく `{channel, value, threshold}` とする（v0.2.3）。
 
 `CLOCK_SKEW`・`DATA_DROPPED`・`DEVICE_OFFLINE`・`DEVICE_ONLINE` の `detail` は、上の表の項目をすべて必須とし、JSON Schemaで検査する（v0.2.9、open-questions #66）。
+
+`DATA_DROPPED` の `source` と `count`（v0.2.9、open-questions #69）：
+
+- `source` の既知の値は、03の `history`（DBに書けない間の保持があふれた）・`history_queue`（履歴の書き込み待ちのキューがあふれた）・`mqtt_out`（MQTTの送信待ちのキューに入らなかった）と、04の `db_writer`（DBの書き込み待ちがあふれた）。閉じた列挙ではなく、JSON Schemaでも検査しない。受け手は未知の値も破棄せず、そのまま扱う
+- `count` は、その event の `source` で捨てた件数。`source` ごとに独立に数え、`source` をまたいで足さない。合計を見せたい受け手は、`source` ごとに足す
+- 数える区間は、同じ `source` について前回知らせてから今回まで（起動後の最初は、起動から）。起動からの累計ではないので、受け手は届いた `count` を足してよい
+- 知らせそのものが失われることもあり（03は、失われた分を次の `count` に繰り越さない）、足した値は実際に捨てた件数より少ないことがある
 
 コードを追加するときは本表とサンプル電文を同時に更新する。JSON Schemaではコードを列挙せず形式（英大文字とアンダースコア）だけを検査し、受信側は未知のコードも破棄せず重大度に従って扱う。
 

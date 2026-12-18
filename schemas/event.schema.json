@@ -181,7 +181,7 @@
           }
         },
         {
-          "description": "DATA_DROPPED の detail は {source, count}（v0.2.9 #66）。source は捨てた場所の名前（値は列挙しない。作品03 は history、作品04 は db_writer）、count は前回の DATA_DROPPED から捨てた件数",
+          "description": "DATA_DROPPED の detail は {source, count}（v0.2.9 #66）。source は捨てた場所の名前（閉じた列挙にしない。既知の値：作品03 は history・history_queue・mqtt_out、作品04 は db_writer）、count はその source で前回知らせてから新しく捨てた件数（source ごとに独立、累計ではない。#69）",
           "if": {
             "required": [
               "code"
