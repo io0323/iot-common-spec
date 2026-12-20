@@ -86,3 +86,4 @@ v0.2.8・v0.2.9 の作業で見つかった点。候補2 は v0.2.9 の #66 に�
 | 1 | 契約キットに「gw-01 が CLOCK_SKEW を出す」ことの検査がない。代役の gw-01（gw_01_lite）が時刻ずれを判定しないため、検査を足すなら代役にも判定を足す必要がある。今は作品03 の単体テスト（`test_core_mqtt.cpp`）だけで確かめている | v0.2.8 #65 |
 | 2 | CLOCK_SKEW の `detail` の項目が仕様にない → **#66 に移した**（v0.2.9 で決定） | v0.2.8 #65 |
 | 3 | DATA_DROPPED の `count` を source ごとに数えるのかが書かれていない → **#69 に移した**（v0.2.9 で決定） | v0.2.9 #66 |
+| 5 | `limited` が true のとき `applied` は必須か、仕様が決めていない。第3章は「`limited: true` なら実際の値を `applied` に入れる」とするが、`applied` は出力を扱う指令にしか付かないので（UART の変換では SET_FAN_OVERRIDE だけ）、出力以外の指令では `applied` が無いまま `limited` が true になりうる。Schema（cmd_ack・request_ack）も検査していない | 作品04 の OQ-26（v0.9.1 は `applied` が無いとき「安全制約により制限して実行しました」と出す） |
