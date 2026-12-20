@@ -84,4 +84,4 @@ cmd/ack には `limited`（真偽値）と `applied`（object）があるが、r
 4. **作品01・02**：コードは変えない。作品02 は submodule を v0.2.9 に上げて確かめるだけ（必要なら）
 5. **結合テスト v1.1.0**：共通仕様 v0.2.9・作品03 v0.9.7・作品04 v0.9.1 に上げ、開始時刻の差し替えをやめ、S5・S6 に request/ack の limited・applied の確認を足す。S9 に CLOCK\_SKEW・DEVICE\_OFFLINE の detail の確認を足す
 
-決定（2026-12-18、io）：CR-1・2・3 とも推奨の A で採る。iot-common-spec の open-questions にある v0.2.9 の候補1（gw-01 が CLOCK\_SKEW を出すことのキットでの検査）はこの版では扱わず、候補のまま残す。候補2 は #66 に移す。
+決定（2026-12-18、io）：CR-1・2・3 とも推奨の A で採る。iot-common-spec の open-questions にある 「次の版の候補」の候補1（gw-01 が CLOCK\_SKEW を出すことのキットでの検査）はこの版では扱わず、候補のまま残す。候補2 は #66 に移す。
